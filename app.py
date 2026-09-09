@@ -29,8 +29,7 @@ from laws_gravity import gravity_recovery, gravity_cutpoint, gold_gravity_recove
 from laws_magnetic import magnetic_recovery, magnetic_cutpoint
 from laws_flotation import flotation_recovery, gold_flotation_recovery
 from circuit_cu_zn import run_differential_circuit
-from geomet_curves import (performance_row, grade_recovery_simple,
-                           grade_recovery_circuit, kinetics_curve)
+from geomet_curves import (performance_row, grade_recovery_simple, grade_recovery_circuit, kinetics_curve, metal_recovery)
 
 
 XRF_ELEMENTS = [
@@ -956,6 +955,18 @@ if is_multi:
                                 label, min_value=vmin, max_value=vmax,
                                 value=float(rule["default"]),
                                 step=adaptive_step(vmin, vmax), key=f"ms_{i}_{param}")
+            # Mineraux deprimes / actives pour la flottation, car la flottation differentielle
+            # polymetallique repose sur la depression selective (deprimer un mineral pour en
+            # flotter un autre) : ainsi chaque etage cible reellement son metal. Multi-selecteurs
+            # (pas de saisie libre) pour eviter les fautes sur les noms de mineraux.
+            if unit_type_i == "flotation":
+                mineraux_dispo = list(MINERALS.keys())
+                settings_i["depressed_minerals"] = st.multiselect(
+                    param_label("depressed_minerals", lang), options=mineraux_dispo,
+                    default=[], key=f"ms_{i}_depressed")
+                settings_i["activated_minerals"] = st.multiselect(
+                    param_label("activated_minerals", lang), options=mineraux_dispo,
+                    default=[], key=f"ms_{i}_activated")
             # Distribution de boulets : tableau dedie, affiche seulement pour un broyeur en mode
             # "population", car la charge de boulets faconne la PSD dans ce modele : ainsi
             # l'utilisateur compose ses tailles de boulets et leurs proportions.
@@ -1344,6 +1355,231 @@ if st.session_state.get("has_result"):
         perf_table(feed, [(t("final_tail", lang), tail)], element)
         total_out = sum(c.solids_tph for c in concentrates.values()) + tail.solids_tph
         st.caption(f"Conservation masse : {total_out:.1f} t/h (alim {feed.solids_tph:.0f} t/h)")
+        # ---- Collecte des donnees pour le rapport PDF (mode multi-voies) ----
+        # On reconstruit un dictionnaire a partir des variables deja calculees (stages, result,
+        # feed), sans toucher a l'affichage : ainsi le bouton "Generer le rapport" y accede via
+        # session_state sans relancer la simulation (Streamlit reexecute tout a chaque clic).
+        from geomet_curves import performance_row
+        unit_teneur = "g/t" if element == "Au" else "%"
+        etages_rapport = []
+         # Nommage des etages par leur voie, numerotee UNIQUEMENT si la voie se repete, car en
+        # multi-voies "Etage 1/2/3" est moins parlant que "Flottation 1", "Flottation 2" : ainsi
+        # le rapport nomme chaque etage par sa fonction. Voie unique -> pas de numero.
+        from collections import Counter
+        compteur_voies = Counter(s["unit_type"] for s in stages)
+        rangs_voies = {}
+        node_outputs = result.get("node_outputs", {})
+        # Metaux cibles distincts du circuit (pour evaluer le rejet final sur chacun), en
+        # preservant l'ordre d'apparition, car un circuit polymetallique cible plusieurs metaux.
+        metaux_cibles = []
+        for s in stages:
+            if s["unit_type"] in ("shaking_table", "spiral", "falcon", "magnetic", "flotation"):
+                m = s.get("metal", element)
+                if m not in metaux_cibles:
+                    metaux_cibles.append(m)
+        lignes_perf = []          # lignes du tableau (etage, flux, metal, perfs)
+        stages_sep = [s for s in stages
+                      if s["unit_type"] in ("shaking_table", "spiral", "falcon",
+                                            "magnetic", "flotation")]
+        for s in stages:
+            nom = s["name"]
+            voie = s["unit_type"]
+            reglages = dict(s.get("settings", {}))
+            # Nom affiche : voie traduite, + numero de rang si la voie se repete dans le circuit.
+            label_voie = route_label(voie, lang)
+            if compteur_voies[voie] > 1:
+                rangs_voies[voie] = rangs_voies.get(voie, 0) + 1
+                nom_affiche = f"{label_voie} {rangs_voies[voie]}"
+            else:
+                nom_affiche = label_voie
+            etage = {"nom": nom_affiche, "voie": voie, "reglages": reglages}
+            if voie == "ball_mill":
+                feed_in = stage_feeds.get(nom)
+                ground = mill_outputs.get(nom)
+                if feed_in is not None and ground is not None:
+                    etage["resultat"] = {"type": "broyage",
+                                         "p80_in": round(feed_in.p80_um, 1),
+                                         "p80_out": round(ground.p80_um, 1)}
+                    etage["courbes"] = {"psd_out": list(ground.psd_curve),
+                                        "p80_out": round(ground.p80_um, 1)}
+            elif voie == "hydrocyclone":
+                cyc = result.get("cyclone_outputs", {}).get(nom)
+                if cyc is not None:
+                    over, under = cyc["overflow"], cyc["underflow"]
+                    etage["resultat"] = {"type": "cyclone",
+                                         "p80_over": round(over.p80_um, 1),
+                                         "p80_under": round(under.p80_um, 1)}
+                    from classification import cyclone_cutpoint
+                    d50_c, sharp_c = cyclone_cutpoint(
+                        s["settings"].get("diameter_cm", 15.0),
+                        s["settings"].get("pressure_kpa", 100.0),
+                        pct_solids=s["settings"].get("pct_solids", 50.0))
+                    etage["courbes"] = {"d50": d50_c, "sharpness": sharp_c}
+            else:
+                # Separateur : on lit concentre ET rejet depuis node_outputs, evalues sur le
+                # metal cible de CET etage, par rapport a son alimentation reelle (performance
+                # locale physique). Le dernier separateur donne "Produit final" (concentre) et
+                # "Rejet final" (rejet) ; les autres "Concentre" et "Rejet".
+                metal_i = s.get("metal", element)
+                stage_feed_i = stage_feeds.get(nom, feed)
+                u_i = "g/t" if metal_i == "Au" else "%"
+                outs_i = node_outputs.get(nom, {})
+                conc = outs_i.get("concentre")
+                rej = outs_i.get("rejet")
+                est_dernier = (s is stages_sep[-1]) if stages_sep else False
+                if conc is not None:
+                    rc = performance_row(stage_feed_i, conc, metal_i)
+                    etage["resultat"] = {
+                        "type": "concentre", "metal": metal_i,
+                        "recuperation": rc.get(f"recup_metal_{metal_i}_%", 0) / 100.0,
+                        "teneur": f"{rc.get(f'teneur_{metal_i}_{u_i}', '-')} {u_i} {metal_i}"}
+                    lignes_perf.append({
+                        "etage": nom_affiche,
+                        "flux": ("Produit final" if est_dernier else "Concentre"),
+                        "metal": metal_i, "masse": rc.get("masse_tph", "-"),
+                        "recup_masse": rc.get("recup_massique_%", "-"),
+                        "teneur": rc.get(f"teneur_{metal_i}_{u_i}", "-"), "unite": u_i,
+                        "recup_metal": rc.get(f"recup_metal_{metal_i}_%", "-")})
+                if rej is not None:
+                    # Rejet LOCAL de l'etage (par rapport a son alimentation). Meme pour le
+                    # dernier etage on garde "Rejet" (local) : le rejet final GLOBAL est traite
+                    # a part (tableau multi-metal) pour eviter le doublon local/global.
+                    rr = performance_row(stage_feed_i, rej, metal_i)
+                    lignes_perf.append({
+                        "etage": nom_affiche, "flux": "Rejet",
+                        "metal": metal_i, "masse": rr.get("masse_tph", "-"),
+                        "recup_masse": rr.get("recup_massique_%", "-"),
+                        "teneur": rr.get(f"teneur_{metal_i}_{u_i}", "-"), "unite": u_i,
+                        "recup_metal": rr.get(f"recup_metal_{metal_i}_%", "-")})
+            etages_rapport.append(etage)
+                # Performance GLOBALE par metal : recuperation du concentre de chaque etage rapportee a
+        # l'ALIMENTATION du circuit (pas a l'alimentation locale de l'etage), car c'est le vrai
+        # bilan de valorisation d'ensemble : ainsi on voit quelle part de chaque metal present
+        # dans le minerai brut finit dans son concentre.
+        perf_globale = []
+        for s in stages_sep:
+            m = s.get("metal", element)
+            outs_m = node_outputs.get(s["name"], {})
+            conc_m = outs_m.get("concentre")
+            if conc_m is not None:
+                u_m = "g/t" if m == "Au" else "%"
+                rg = performance_row(feed, conc_m, m)   # reference = alimentation GLOBALE
+                perf_globale.append({
+                    "metal": m, "masse": rg.get("masse_tph", "-"),
+                    "teneur": rg.get(f"teneur_{m}_{u_m}", "-"), "unite": u_m,
+                    "recup_metal": rg.get(f"recup_metal_{m}_%", "-")})
+                # Bilan matiere : la somme des masses sortantes (concentres de chaque etage + rejet final)
+        # doit egaler l'alimentation, car la masse se conserve : ainsi on verifie le bouclage.
+        masse_concentres = sum(c.solids_tph for c in concentrates.values())
+        masse_rejet_final = tail.solids_tph if tail is not None else 0.0
+        masse_totale_sortie = masse_concentres + masse_rejet_final
+                # Bilan metal complet : ventilation de CHAQUE metal cible sur TOUS les flux de sortie
+        # (concentre de chaque etage + rejet final), car un concentre emporte aussi une part des
+        # metaux non cibles (dispersion) : ainsi la somme par metal boucle a ~100% et montre ou
+        # va reellement chaque metal (diagonale = selectivite, hors-diagonale = dispersion).
+        # Colonnes = flux de sortie ; on prend les concentres de chaque separateur + le rejet final.
+        flux_sortie = []
+        for s in stages_sep:
+            outs_s = node_outputs.get(s["name"], {})
+            conc_s = outs_s.get("concentre")
+            if conc_s is not None:
+                flux_sortie.append((s["name"], conc_s))
+        if tail is not None:
+            flux_sortie.append(("__rejet_final__", tail))
+
+        bilan_croise = {"flux_labels": [], "lignes": []}
+        # Labels de colonnes : nom affiche de chaque etage + "Rejet final".
+        # On reconstruit les noms affiches en reparcourant stages_sep avec le meme comptage.
+        from collections import Counter as _C
+        _cnt = _C(s["unit_type"] for s in stages)
+        _rangs = {}
+        labels_flux = []
+        for s in stages_sep:
+            v = s["unit_type"]
+            lv = route_label(v, lang)
+            if _cnt[v] > 1:
+                _rangs[v] = _rangs.get(v, 0) + 1
+                labels_flux.append(f"{lv} {_rangs[v]}")
+            else:
+                labels_flux.append(lv)
+        labels_flux.append("__rejet_final__")   # traduit a l'affichage
+        bilan_croise["flux_labels"] = labels_flux
+
+        for m in metaux_cibles:
+            ligne = {"metal": m, "valeurs": [], "total": 0.0}
+            for (_, stream) in flux_sortie:
+                rec = metal_recovery(feed, stream, m)   # % vs alimentation globale
+                ligne["valeurs"].append(round(rec, 2))
+                ligne["total"] += rec
+            ligne["total"] = round(ligne["total"], 2)
+            bilan_croise["lignes"].append(ligne)
+        bilan_matiere = {
+            "alimentation": round(feed.solids_tph, 2),
+            "somme_concentres": round(masse_concentres, 2),
+            "rejet_final": round(masse_rejet_final, 2),
+            "total_sortie": round(masse_totale_sortie, 2),
+            "ecart_pct": round(100.0 * (masse_totale_sortie - feed.solids_tph)
+                               / feed.solids_tph, 2) if feed.solids_tph else 0.0,
+        }
+        # Rejet final evalue sur CHAQUE metal cible du circuit, car en polymetallique le rejet
+        # terminal contient les residus de tous les metaux vises : ainsi on voit ce qui a echappe
+        # de chaque metal. Evalue par rapport a l'alimentation GLOBALE (recuperation d'ensemble).
+        rejet_final_multi = []
+        if tail is not None:
+            for m in metaux_cibles:
+                u_m = "g/t" if m == "Au" else "%"
+                rf = performance_row(feed, tail, m)
+                rejet_final_multi.append({
+                    "metal": m, "masse": rf.get("masse_tph", "-"),
+                    "recup_masse": rf.get("recup_massique_%", "-"),
+                    "teneur": rf.get(f"teneur_{m}_{u_m}", "-"), "unite": u_m,
+                    "recup_metal": rf.get(f"recup_metal_{m}_%", "-")})
+        donnees_rapport = {
+            "lang": lang, "minerai": profile_name or "-", "metal_suivi": element,
+            "f80_um": round(feed.p80_um, 1), "mode": "multi",
+            "grid": list(st.session_state["grid"]),
+            "psd_entree": list(feed.psd_curve),
+            "psd_mode": "freq",
+            "etages": etages_rapport,
+            "perf_polymetal": {"lignes": lignes_perf,
+            "rejet_final_multimetal": rejet_final_multi,
+            "perf_globale": perf_globale,
+            "bilan_matiere": bilan_matiere,
+            "bilan_croise": bilan_croise},
+        }
+
+        st.session_state["donnees_rapport"] = donnees_rapport
+                # ---- Generation du rapport PDF ----
+        # Bouton + options placees apres la collecte, car les donnees sont pretes dans
+        # session_state : ainsi generer le rapport ne relance pas la simulation.
+        st.markdown("---")
+        st.subheader(t("report_section", lang))
+        rc1, rc2 = st.columns(2)
+        # Choix du format des courbes PSD (histogramme frequentiel ou passant cumule).
+        psd_choix = rc1.radio(t("report_psd_format", lang),
+                              [t("psd_view_freq", lang), t("psd_view_cum", lang)],
+                              horizontal=True, key="report_psd_mode")
+        psd_mode_rapport = "cum" if psd_choix == t("psd_view_cum", lang) else "freq"
+        # Choix de la langue du rapport (independant de la langue de l'interface).
+        lang_choix = rc2.radio(t("report_lang", lang), ["Francais", "English"],
+                               horizontal=True, key="report_lang_choice")
+        lang_rapport = "en" if lang_choix == "English" else "fr"
+
+        if st.button(t("report_generate", lang), type="primary", key="btn_report"):
+            from reporting import generer_rapport
+            donnees = dict(st.session_state["donnees_rapport"])
+            donnees["psd_mode"] = psd_mode_rapport
+            pdf_bytes = generer_rapport(donnees=donnees, lang=lang_rapport)
+            st.session_state["pdf_rapport"] = pdf_bytes
+
+        # Bouton de telechargement, affiche des qu'un PDF a ete genere (persiste via session).
+        if st.session_state.get("pdf_rapport"):
+            from datetime import datetime
+            nom_fichier = f"rapport_geomet_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
+            st.download_button(t("report_download", lang), data=st.session_state["pdf_rapport"],
+                               file_name=nom_fichier, mime="application/pdf",
+                               key="dl_report")
+
     elif not res_is_circuit:
         unit_type = st.session_state["unit_type"]
         settings = st.session_state["settings"]

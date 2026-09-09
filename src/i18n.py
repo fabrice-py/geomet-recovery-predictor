@@ -347,6 +347,12 @@ TRANSLATIONS = {
     "col_activated": {"fr": "Minéraux activés", "en": "Activated minerals"},
     "f80": {"fr": "F80 - alimentation (um)", "en": "F80 - feed (um)"},
     "wi_locked_help": {"fr": "Imposé par le matériau choisi (le preset écrase ce réglage)", "en": "Set by the chosen material (preset overrides this)"},
+    "report_section": {"fr": "Rapport PDF", "en": "PDF report"},
+    "report_psd_format": {"fr": "Format des courbes granulométriques",
+                          "en": "Particle size curve format"},
+    "report_lang": {"fr": "Langue du rapport", "en": "Report language"},
+    "report_generate": {"fr": "Générer le rapport PDF", "en": "Generate PDF report"},
+    "report_download": {"fr": "Télécharger le rapport", "en": "Download report"},
 }
 # ============================================================================
 # Libelles des parametres machine, car les cles techniques
