@@ -1,5 +1,7 @@
-streamlit
+﻿streamlit
 numpy
 pandas
 scipy
-matplotlib
+matplotlib==3.11.1
+reportlab==5.0.1
+pymupdf==1.28.2
