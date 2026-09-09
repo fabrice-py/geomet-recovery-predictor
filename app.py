@@ -1565,12 +1565,22 @@ if st.session_state.get("has_result"):
                                horizontal=True, key="report_lang_choice")
         lang_rapport = "en" if lang_choix == "English" else "fr"
 
-        if st.button(t("report_generate", lang), type="primary", key="btn_report"):
+        bg1, bg2 = st.columns(2)
+        if bg1.button(t("report_generate", lang), type="primary", key="btn_report"):
             from reporting import generer_rapport
             donnees = dict(st.session_state["donnees_rapport"])
             donnees["psd_mode"] = psd_mode_rapport
             pdf_bytes = generer_rapport(donnees=donnees, lang=lang_rapport)
             st.session_state["pdf_rapport"] = pdf_bytes
+            st.session_state.pop("apercu_rapport", None)   # invalide un ancien apercu
+        # Bouton d'apercu : genere le PDF (si besoin) et le rend en images page par page.
+        if bg2.button(t("report_preview", lang), key="btn_preview"):
+            from reporting import generer_rapport, pdf_vers_images
+            donnees = dict(st.session_state["donnees_rapport"])
+            donnees["psd_mode"] = psd_mode_rapport
+            pdf_bytes = generer_rapport(donnees=donnees, lang=lang_rapport)
+            st.session_state["pdf_rapport"] = pdf_bytes
+            st.session_state["apercu_rapport"] = pdf_vers_images(pdf_bytes)
 
         # Bouton de telechargement, affiche des qu'un PDF a ete genere (persiste via session).
         if st.session_state.get("pdf_rapport"):
@@ -1579,6 +1589,13 @@ if st.session_state.get("has_result"):
             st.download_button(t("report_download", lang), data=st.session_state["pdf_rapport"],
                                file_name=nom_fichier, mime="application/pdf",
                                key="dl_report")
+
+        # Affichage de l'apercu (toutes les pages) si demande.
+        if st.session_state.get("apercu_rapport"):
+            st.markdown("---")
+            st.caption(t("report_preview_caption", lang))
+            for idx, img_png in enumerate(st.session_state["apercu_rapport"]):
+                st.image(img_png, use_container_width=True)
 
     elif not res_is_circuit:
         unit_type = st.session_state["unit_type"]

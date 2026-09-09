@@ -114,6 +114,22 @@ REPORT_TEXT = {
     "bc_total": {"fr": "Total", "en": "Total"},
 }
 
+def pdf_vers_images(pdf_bytes, zoom=2.0):
+    """Convertit chaque page d'un PDF (bytes) en image PNG (bytes), car Streamlit n'affiche pas
+    un PDF nativement : ainsi on previsualise le rapport page par page dans l'app avant
+    telechargement. zoom augmente la resolution de rendu (2.0 = 144 dpi, net a l'ecran).
+    Renvoie une liste de bytes PNG, une par page."""
+    import fitz  # pymupdf
+    images = []
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        matrice = fitz.Matrix(zoom, zoom)
+        for page in doc:
+            pix = page.get_pixmap(matrix=matrice)
+            images.append(pix.tobytes("png"))
+    finally:
+        doc.close()
+    return images
 
 def _rt(cle, lang):
     """Renvoie le texte du rapport pour une cle et une langue, avec repli sur le francais si la

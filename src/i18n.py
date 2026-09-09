@@ -353,6 +353,9 @@ TRANSLATIONS = {
     "report_lang": {"fr": "Langue du rapport", "en": "Report language"},
     "report_generate": {"fr": "Générer le rapport PDF", "en": "Generate PDF report"},
     "report_download": {"fr": "Télécharger le rapport", "en": "Download report"},
+        "report_preview": {"fr": "Prévisualiser", "en": "Preview"},
+    "report_preview_caption": {"fr": "Aperçu du rapport (toutes les pages)",
+                               "en": "Report preview (all pages)"},
 }
 # ============================================================================
 # Libelles des parametres machine, car les cles techniques
