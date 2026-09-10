@@ -356,6 +356,10 @@ TRANSLATIONS = {
         "report_preview": {"fr": "Prévisualiser", "en": "Preview"},
     "report_preview_caption": {"fr": "Aperçu du rapport (toutes les pages)",
                                "en": "Report preview (all pages)"},
+    "metal_multi_help": {"fr": "En mode multi-voies, chaque étage définit son propre métal cible.",
+                         "en": "In multi-route mode, each stage defines its own target metal."},
+    "metal_multi_note": {"fr": "Métal global neutralisé : chaque étage a son métal cible.",
+                         "en": "Global metal disabled: each stage has its own target metal."},
 }
 # ============================================================================
 # Libelles des parametres machine, car les cles techniques

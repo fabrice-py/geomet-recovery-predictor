@@ -335,17 +335,31 @@ p80 = st.sidebar.number_input(t("f80", lang), min_value=10.0, max_value=3000.0,
 
 # ============================ SIDEBAR : METAL D'INTERET ============================
 st.sidebar.header(t("metal_header", lang))
-element = st.sidebar.selectbox(
-    t("metal_followed", lang),
-    options=["Fe", "Cu", "Zn", "Pb", "SiO2", "Au", "Ag", "Sn", "Ni", "Co", "As", "S"])
+# Le metal global n'a de sens qu'en separation simple (un seul etage, un seul metal). En
+# flottation differentielle et en circuit multi-voies, plusieurs metaux sont vises (chaque
+# etage/voie a son metal cible) : ainsi on grise le selecteur global dans ces deux modes pour
+# lever l'ambiguite, tout en gardant une valeur de repli. On lit directement le radio via sa key
+# (disponible des le rerun courant), ce qui evite tout decalage.
+_mode_courant = st.session_state.get("traitement_radio", t("process_simple", lang))
+_griser_metal = _mode_courant in (t("process_circuit", lang), t("process_multi", lang))
+_metaux_opts = ["Fe", "Cu", "Zn", "Pb", "SiO2", "Au", "Ag", "Sn", "Ni", "Co", "As", "S"]
+if _griser_metal:
+    element = st.sidebar.selectbox(t("metal_followed", lang), options=_metaux_opts,
+                                   disabled=True, help=t("metal_multi_help", lang))
+    st.sidebar.caption(t("metal_multi_note", lang))
+else:
+    element = st.sidebar.selectbox(t("metal_followed", lang), options=_metaux_opts)
 
 # ============================ SIDEBAR : TRAITEMENT ============================
 st.sidebar.header(t("process_header", lang))
 traitement = st.sidebar.radio(t("process_type", lang),
                               [t("process_simple", lang), t("process_circuit", lang),
-                               t("process_multi", lang)])
+                               t("process_multi", lang)], key="traitement_radio")
 is_circuit = (traitement == t("process_circuit", lang))
 is_multi = (traitement == t("process_multi", lang))
+# On memorise le mode des maintenant (pas seulement au lancement), car le selecteur metal en
+# haut de la sidebar lit cette valeur au cycle suivant pour se griser en multi-voies.
+st.session_state["is_multi"] = is_multi
 
 unit_type = None
 settings = {}
