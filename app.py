@@ -1238,7 +1238,50 @@ def build_feed():
     feed = Stream(name="minerai_custom", solids_tph=feed_tph, modal=modal,
                   liberation=lib, p80_um=p80, assays=assays)
     return feed, prop_lookup, caf
+def afficher_bloc_rapport(lang):
+    """Affiche le bloc de generation du rapport PDF (selecteurs format/langue, boutons Generer /
+    Previsualiser, telechargement, apercu), a partir de st.session_state['donnees_rapport'] deja
+    rempli par le mode courant : ainsi le meme bloc sert au multi-voies ET a la separation simple,
+    sans duplication."""
+    if not st.session_state.get("donnees_rapport"):
+        return
+    st.markdown("---")
+    st.subheader(t("report_section", lang))
+    rc1, rc2 = st.columns(2)
+    psd_choix = rc1.radio(t("report_psd_format", lang),
+                          [t("psd_view_freq", lang), t("psd_view_cum", lang)],
+                          horizontal=True, key="report_psd_mode")
+    psd_mode_rapport = "cum" if psd_choix == t("psd_view_cum", lang) else "freq"
+    lang_choix = rc2.radio(t("report_lang", lang), ["Francais", "English"],
+                           horizontal=True, key="report_lang_choice")
+    lang_rapport = "en" if lang_choix == "English" else "fr"
 
+    bg1, bg2 = st.columns(2)
+    if bg1.button(t("report_generate", lang), type="primary", key="btn_report"):
+        from reporting import generer_rapport
+        donnees = dict(st.session_state["donnees_rapport"])
+        donnees["psd_mode"] = psd_mode_rapport
+        st.session_state["pdf_rapport"] = generer_rapport(donnees=donnees, lang=lang_rapport)
+        st.session_state.pop("apercu_rapport", None)
+    if bg2.button(t("report_preview", lang), key="btn_preview"):
+        from reporting import generer_rapport, pdf_vers_images
+        donnees = dict(st.session_state["donnees_rapport"])
+        donnees["psd_mode"] = psd_mode_rapport
+        pdf_bytes = generer_rapport(donnees=donnees, lang=lang_rapport)
+        st.session_state["pdf_rapport"] = pdf_bytes
+        st.session_state["apercu_rapport"] = pdf_vers_images(pdf_bytes)
+
+    if st.session_state.get("pdf_rapport"):
+        from datetime import datetime
+        nom_fichier = f"rapport_geomet_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
+        st.download_button(t("report_download", lang), data=st.session_state["pdf_rapport"],
+                           file_name=nom_fichier, mime="application/pdf", key="dl_report")
+
+    if st.session_state.get("apercu_rapport"):
+        st.markdown("---")
+        st.caption(t("report_preview_caption", lang))
+        for img_png in st.session_state["apercu_rapport"]:
+            st.image(img_png, use_container_width=True)
 
 # ============================ LANCEMENT : stockage en session ============================
 if lancer:
@@ -1617,60 +1660,13 @@ if st.session_state.get("has_result"):
             "psd_mode": "freq",
             "etages": etages_rapport,
             "perf_polymetal": {"lignes": lignes_perf,
-            "rejet_final_multimetal": rejet_final_multi,
-            "perf_globale": perf_globale,
-            "bilan_matiere": bilan_matiere,
-            "bilan_croise": bilan_croise},
+                               "rejet_final_multimetal": rejet_final_multi,
+                               "perf_globale": perf_globale,
+                               "bilan_matiere": bilan_matiere,
+                               "bilan_croise": bilan_croise},
         }
-
         st.session_state["donnees_rapport"] = donnees_rapport
-                # ---- Generation du rapport PDF ----
-        # Bouton + options placees apres la collecte, car les donnees sont pretes dans
-        # session_state : ainsi generer le rapport ne relance pas la simulation.
-        st.markdown("---")
-        st.subheader(t("report_section", lang))
-        rc1, rc2 = st.columns(2)
-        # Choix du format des courbes PSD (histogramme frequentiel ou passant cumule).
-        psd_choix = rc1.radio(t("report_psd_format", lang),
-                              [t("psd_view_freq", lang), t("psd_view_cum", lang)],
-                              horizontal=True, key="report_psd_mode")
-        psd_mode_rapport = "cum" if psd_choix == t("psd_view_cum", lang) else "freq"
-        # Choix de la langue du rapport (independant de la langue de l'interface).
-        lang_choix = rc2.radio(t("report_lang", lang), ["Francais", "English"],
-                               horizontal=True, key="report_lang_choice")
-        lang_rapport = "en" if lang_choix == "English" else "fr"
-
-        bg1, bg2 = st.columns(2)
-        if bg1.button(t("report_generate", lang), type="primary", key="btn_report"):
-            from reporting import generer_rapport
-            donnees = dict(st.session_state["donnees_rapport"])
-            donnees["psd_mode"] = psd_mode_rapport
-            pdf_bytes = generer_rapport(donnees=donnees, lang=lang_rapport)
-            st.session_state["pdf_rapport"] = pdf_bytes
-            st.session_state.pop("apercu_rapport", None)   # invalide un ancien apercu
-        # Bouton d'apercu : genere le PDF (si besoin) et le rend en images page par page.
-        if bg2.button(t("report_preview", lang), key="btn_preview"):
-            from reporting import generer_rapport, pdf_vers_images
-            donnees = dict(st.session_state["donnees_rapport"])
-            donnees["psd_mode"] = psd_mode_rapport
-            pdf_bytes = generer_rapport(donnees=donnees, lang=lang_rapport)
-            st.session_state["pdf_rapport"] = pdf_bytes
-            st.session_state["apercu_rapport"] = pdf_vers_images(pdf_bytes)
-
-        # Bouton de telechargement, affiche des qu'un PDF a ete genere (persiste via session).
-        if st.session_state.get("pdf_rapport"):
-            from datetime import datetime
-            nom_fichier = f"rapport_geomet_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf"
-            st.download_button(t("report_download", lang), data=st.session_state["pdf_rapport"],
-                               file_name=nom_fichier, mime="application/pdf",
-                               key="dl_report")
-
-        # Affichage de l'apercu (toutes les pages) si demande.
-        if st.session_state.get("apercu_rapport"):
-            st.markdown("---")
-            st.caption(t("report_preview_caption", lang))
-            for idx, img_png in enumerate(st.session_state["apercu_rapport"]):
-                st.image(img_png, use_container_width=True)
+        afficher_bloc_rapport(lang)
 
     elif not res_is_circuit:
         unit_type = st.session_state["unit_type"]
