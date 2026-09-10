@@ -367,7 +367,7 @@ template_name = None
 
 if not is_circuit and not is_multi:
     st.sidebar.subheader(t("sep_route", lang))
-    voies = ["shaking_table", "spiral", "falcon", "magnetic", "flotation"]
+    voies = ["shaking_table", "spiral", "falcon", "magnetic", "flotation", "ball_mill", "hydrocyclone"]
     display_voies = [route_label(v, lang) for v in voies]
     picked_voie = st.sidebar.selectbox(t("unit_type", lang), options=display_voies)
     unit_type = voies[display_voies.index(picked_voie)]
@@ -390,8 +390,38 @@ if not is_circuit and not is_multi:
         direct_ep = st.sidebar.number_input(t("ep_label", lang), min_value=0.05,
                                             max_value=1.0, value=0.35, step=0.05)
     else:
+        # Traitement special du broyeur : materiau lu en premier, Wi grise et cale sur le preset
+        # (comme en multi-voies), car choisir un materiau impose sa durete. On collecte d'abord le
+        # materiau, on affiche le Wi (desactive si preset), puis on genere le reste des reglages.
+        if unit_type == "ball_mill":
+            import population_grinding as pg
+            mat_rule = SEPARATION_SPECS["ball_mill"]["materiau"]
+            mat_choices = mat_rule["choices"]
+            mat_disp = [option_label(c, lang) for c in mat_choices]
+            idx_mat = mat_choices.index(mat_rule["default"])
+            pick_mat = st.sidebar.selectbox(param_label("materiau", lang), options=mat_disp,
+                                            index=idx_mat, key="simple_materiau")
+            materiau_s = mat_choices[mat_disp.index(pick_mat)]
+            settings["materiau"] = materiau_s
+            wi_preset = pg.material_work_index(materiau_s)
+            wi_rule = SEPARATION_SPECS["ball_mill"]["work_index"]
+            if wi_preset is not None:
+                st.sidebar.number_input(param_label("work_index", lang), value=float(wi_preset),
+                                        disabled=True, key=f"simple_wi_locked_{materiau_s}",
+                                        help=t("wi_locked_help", lang))
+                settings["work_index"] = wi_preset
+            else:
+                vmin, vmax = float(wi_rule["min"]), float(wi_rule["max"])
+                settings["work_index"] = st.sidebar.number_input(
+                    param_label("work_index", lang), min_value=vmin, max_value=vmax,
+                    value=float(wi_rule["default"]), step=adaptive_step(vmin, vmax),
+                    key="simple_work_index")
+
         for param, rule in SEPARATION_SPECS[unit_type].items():
             if param.startswith("_"):
+                continue
+            # Materiau et work_index deja traites specialement pour le broyeur : on les saute.
+            if unit_type == "ball_mill" and param in ("materiau", "work_index"):
                 continue
             label = param_label(param, lang)
             if "choices" in rule:
@@ -405,6 +435,37 @@ if not is_circuit and not is_multi:
                 settings[param] = st.sidebar.number_input(
                     label, min_value=vmin, max_value=vmax,
                     value=float(rule["default"]), step=adaptive_step(vmin, vmax))
+
+        # Mineraux deprimes / actives pour la flottation (multi-selecteurs, comme en multi-voies).
+        if unit_type == "flotation":
+            mineraux_dispo = list(MINERALS.keys())
+            settings["depressed_minerals"] = st.sidebar.multiselect(
+                param_label("depressed_minerals", lang), options=mineraux_dispo,
+                default=[], key="simple_depressed")
+            settings["activated_minerals"] = st.sidebar.multiselect(
+                param_label("activated_minerals", lang), options=mineraux_dispo,
+                default=[], key="simple_activated")
+
+        # Distribution de boulets si broyeur en mode population (tableau dedie).
+        if unit_type == "ball_mill" and settings.get("modele_broyage") == "population":
+            from population_grinding import DEFAULT_BALL_DISTRIBUTION
+            st.sidebar.caption(t("ball_dist_hint", lang))
+            default_balls = pd.DataFrame(
+                [{"taille_mm": d, "proportion": p}
+                 for d, p in DEFAULT_BALL_DISTRIBUTION.items()])
+            balls_edited = st.sidebar.data_editor(
+                default_balls, num_rows="dynamic", use_container_width=True,
+                key="simple_balls",
+                column_config={
+                    "taille_mm": st.column_config.NumberColumn(t("ball_size_col", lang),
+                                                               min_value=1.0, max_value=150.0),
+                    "proportion": st.column_config.NumberColumn(t("ball_prop_col", lang),
+                                                                min_value=0.0)})
+            balls_dict = {float(r["taille_mm"]): float(r["proportion"])
+                          for _, r in balls_edited.iterrows()
+                          if pd.notna(r["taille_mm"]) and pd.notna(r["proportion"])}
+            if balls_dict:
+                settings["ball_distribution"] = balls_dict
 else:
     st.sidebar.subheader(t("circuit_composed", lang))
     template_name = st.sidebar.selectbox(t("start_from_template", lang),
@@ -1612,6 +1673,82 @@ if st.session_state.get("has_result"):
                 st.image(img_png, use_container_width=True)
 
     elif not res_is_circuit:
+        unit_type = st.session_state["unit_type"]
+        settings = st.session_state["settings"]
+        grid_s = st.session_state["grid"]
+
+        # Aiguillage selon la voie : broyeur et hydrocyclone ne produisent pas concentre/rejet.
+        if unit_type == "ball_mill":
+            # Broyeur seul : on applique le preset materiau puis on broie, et on montre l'effet
+            # sur la granulometrie (P80 avant/apres + PSD), car un broyeur ne separe pas mais
+            # reduit la taille.
+            import copy as _copy
+            import population_grinding as pg
+            from comminution import grind_stream
+            mat_s = settings.get("materiau", "personnalise")
+            if mat_s != "personnalise":
+                pg.apply_material_preset(mat_s)
+            else:
+                pg.reset_material_defaults()
+            wi_eff = pg.material_work_index(mat_s)
+            if wi_eff is None:
+                wi_eff = settings.get("work_index", 15.0)
+            ground = _copy.deepcopy(feed)
+            grind_stream(ground, work_index=wi_eff,
+                         energy_kwht=settings.get("energy_kwht", 10.0),
+                         grid=grid_s, apply_p80_func=apply_p80,
+                         pct_solids=settings.get("pct_solids", 75.0),
+                         mode=settings.get("mode", "humide"),
+                         filling_pct=settings.get("filling_pct", 37.0),
+                         comblement_u=settings.get("comblement_u", 1.0),
+                         modele=settings.get("modele_broyage", "bond"),
+                         ball_distribution=settings.get("ball_distribution"))
+            st.subheader(t("performance", lang, el=element))
+            st.write(t("mill_result", lang, p_in=round(feed.p80_um, 1),
+                       p_out=round(ground.p80_um, 1),
+                       e=settings.get("energy_kwht", 0), wi=wi_eff))
+            view_s = st.radio(t("psd_view", lang),
+                              [t("psd_view_freq", lang), t("psd_view_cum", lang)],
+                              horizontal=True, key="psdview_simple_mill")
+            mode_s = "cum" if view_s == t("psd_view_cum", lang) else "freq"
+            plot_psd(grid_s, ground.psd_curve, ground.p80_um, mode_s, lang)
+            st.session_state["simple_result"] = {"type": "broyage", "ground": ground}
+            st.markdown("---")
+            st.stop()
+
+        if unit_type == "hydrocyclone":
+            # Hydrocyclone seul : classification en deux flux (surverse/souverse) + courbe de
+            # partage, car un cyclone trie par taille sans notion de concentre metal.
+            from classification import classify_stream, cyclone_cutpoint
+            over, under = classify_stream(
+                feed, diameter_cm=settings.get("diameter_cm", 15.0),
+                pressure_kpa=settings.get("pressure_kpa", 100.0), grid=grid_s,
+                apply_p80_func=apply_p80, pct_solids=settings.get("pct_solids", 50.0))
+            st.subheader(t("performance", lang, el=element))
+            st.write(t("cyclone_result", lang,
+                       m_over=round(over.solids_tph, 1), p_over=round(over.p80_um, 1),
+                       m_under=round(under.solids_tph, 1), p_under=round(under.p80_um, 1),
+                       cont=option_label(settings.get("continue_flux", "overflow"), lang)))
+            d50_s, sharp_s = cyclone_cutpoint(
+                settings.get("diameter_cm", 15.0), settings.get("pressure_kpa", 100.0),
+                pct_solids=settings.get("pct_solids", 50.0))
+            plot_partition_curve(grid_s, d50_s, sharp_s, lang)
+            st.session_state["simple_result"] = {"type": "cyclone", "over": over,
+                                                 "under": under, "d50": d50_s,
+                                                 "sharpness": sharp_s}
+            st.markdown("---")
+            st.stop()
+
+        # Separateurs classiques (gravite, magnetique, flottation) : concentre / rejet.
+        unit = SeparationUnit(unit_type, settings)
+        conc, rejet = apply_unit_ui(feed, unit, prop_lookup=prop_lookup, assay_func=assay_func,
+                                    direct_d50=st.session_state.get("direct_d50"),
+                                    direct_ep=st.session_state.get("direct_ep"))
+
+        st.subheader(t("performance", lang, el=element))
+        perf_table(feed, [(t("concentrate", lang), conc), (t("tailings", lang), rejet)], element)
+
+        st.markdown("---")
         unit_type = st.session_state["unit_type"]
         settings = st.session_state["settings"]
         unit = SeparationUnit(unit_type, settings)
