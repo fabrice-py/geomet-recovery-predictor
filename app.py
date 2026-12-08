@@ -296,6 +296,7 @@ mode_minerai = st.sidebar.radio(
     [t("mode_profile", lang), t("mode_base", lang), t("mode_custom", lang)])
 
 profile_name = None
+au_grain_um = None
 custom_modal = None
 use_custom_minerals = False
 
@@ -306,6 +307,13 @@ if mode_minerai == t("mode_profile", lang):
     profile_disp = [profile_label(k, lang) for k in profile_keys]
     picked_profile = st.sidebar.selectbox(t("profile", lang), options=profile_disp)
     profile_name = profile_keys[profile_disp.index(picked_profile)]
+    # Taille des grains d'or natif (profils auriferes) : pilote la liberation de l'or et son
+    # comportement en gravite, flottation et cyclone. Valeur type du profil par defaut.
+    if ORE_PROFILES[profile_name].get("gold_bearing"):
+        au_grain_um = st.sidebar.number_input(
+            t("au_grain", lang), min_value=1.0, max_value=2000.0,
+            value=float(ORE_PROFILES[profile_name].get("au_grain_um", 40.0)), step=5.0,
+            help=t("au_grain_help", lang), key=f"au_grain_{profile_name}")
 
 elif mode_minerai == t("mode_base", lang):
     st.sidebar.markdown("**" + t("compose_base", lang) + "**")
@@ -1202,6 +1210,8 @@ def build_feed():
     assay_func = None
     if profile_name is not None:
         feed = generate_feed(profile_name, n_samples=1, seed=42, feed_tph=feed_tph, grid=st.session_state["grid"])[0]
+        if au_grain_um is not None:
+            feed.au_grain_um = float(au_grain_um)   # repris par apply_p80 pour l'or
         if st.session_state.get("psd_manual_active") and st.session_state.get("psd_manual_curve"):
             # PSD imposee par l'utilisateur : on l'applique, on en derive le P80, puis on
             # recalcule liberation et or sur ce P80 effectif (coherence PSD -> P80 -> modele).

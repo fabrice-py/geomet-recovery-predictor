@@ -383,7 +383,9 @@ Environnement conda isolé : `geomet-recovery`.
 - **Solveur** : accélération de Wegstein bornée sur toutes les grandeurs extensives des flux de
   retour.
 - **Limites connues** :
-  - l'or n'a pas de dimension granulométrique (grains libres de taille type 40 µm) ;
+  - l'or n'a pas de classes granulométriques propres : ses grains ont une taille unique,
+    saisissable pour les profils aurifères (40 µm par défaut), qui pilote sa libération et
+    son comportement ;
   - le mode Bond donne la même PSD à tous les minéraux ;
   - le d50 du cyclone suit la corrélation de Plitt complète (constante publiée 11,93, terme
     de densité par particule, terme CV absolu) ; précision typique ±20–30 %, à valider sur

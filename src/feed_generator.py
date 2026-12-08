@@ -155,14 +155,18 @@ def generate_feed(profile_name="polymetallic_refractory_au", n_samples=500, seed
             au_gangue = non_sulfide * gf / denom
             # L'or de la gangue n'est effectivement recuperable qu'a hauteur de la finesse
             # de broyage, car il faut liberer le grain : ainsi broyage grossier -> ~0.
-            au_gangue_recoverable = au_gangue * fineness[i]
+            # Liberation de l'or selon la taille de ses grains (texture), car un grain d'or ne
+            # se libere qu'une fois la particule ramenee a sa taille.
+            stream.au_grain_um = float(profile.get("au_grain_um", tx.AU_FREE_GRAIN_UM))
+            l_au = tx.gold_liberation(stream)
+            au_gangue_recoverable = au_gangue * l_au
 
             comp = {"sulfide": au_sulfide,
                     "gangue_recoverable": au_gangue_recoverable,
                     "gangue_locked": au_gangue - au_gangue_recoverable}
             # Distribution de LIBERATION de l'or natif (3 classes selon la finesse), car un
             # grain mal degage se recupere mal en gravite.
-            comp.update(au.split_native(au_native, fineness[i]))
+            comp.update(au.split_native(au_native, l_au))
             au.write(stream.assays, comp)
 
         streams.append(stream)
@@ -236,10 +240,13 @@ def apply_p80(stream, p80, grid=None, psd=None, mineral_props=None):
     non_sulfide = total_au * (1 - refractory)
     au_native = non_sulfide * nf / denom
     au_gangue = non_sulfide * gf / denom
+    if not getattr(stream, "au_grain_um", None):
+        stream.au_grain_um = float(profile.get("au_grain_um", tx.AU_FREE_GRAIN_UM))
+    l_au = tx.gold_liberation(stream)
     comp = {"sulfide": total_au * refractory,
-            "gangue_recoverable": au_gangue * fineness,
-            "gangue_locked": au_gangue * (1 - fineness)}
-    comp.update(au.split_native(au_native, fineness))
+            "gangue_recoverable": au_gangue * l_au,
+            "gangue_locked": au_gangue * (1 - l_au)}
+    comp.update(au.split_native(au_native, l_au))
     au.write(stream.assays, comp)
     return stream
 
@@ -259,7 +266,7 @@ def regrind_update(stream, p80_old, p80_new, grid=None, liberation=True):
     if not liberation:   # liberation deja traitee par classe (texture) : seul l'or est mis a jour
         if au.has_gold(stream.assays):
             au.write(stream.assays, au.regrind(au.components(stream.assays),
-                                               fineness_from_p80(p80_new, grid)))
+                                               tx.gold_liberation(stream)))
         return stream
     law_old = liberation_law(p80_old, grid)
     law_new = liberation_law(p80_new, grid)

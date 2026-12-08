@@ -326,6 +326,7 @@ def merge_streams(streams, grid=None, assay_func=None):
         profile_name=profiles.pop() if len(profiles) == 1 else None,
         size_grid=list(grid) if has_classes else None,
         mineral_psd=mpsd,
+        au_grain_um=_gold_weighted_grain(streams),
     )
     merged.water_tph = water
     if has_classes:
@@ -334,6 +335,18 @@ def merge_streams(streams, grid=None, assay_func=None):
         for m in minerals:
             merged.liberation.degree[m] = float(classes[m][0])
     return merged
+
+
+def _gold_weighted_grain(streams):
+    """Taille de grain d'or d'un melange, ponderee par l'or libre de chaque flux."""
+    pairs = [(s.assays.get("Au_free_gt", 0.0) * s.solids_tph, s.au_grain_um)
+             for s in streams if getattr(s, "au_grain_um", None)]
+    tot = sum(w for w, _ in pairs)
+    if not pairs:
+        return None
+    if tot <= 0:
+        return pairs[0][1]
+    return sum(w * g for w, g in pairs) / tot
 
 
 def solve_once(flowsheet, feed, prop_lookup=None, assay_func=None,

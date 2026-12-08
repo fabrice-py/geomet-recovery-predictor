@@ -179,7 +179,8 @@ coherent, coupled, end-to-end structure — not in plant-accurate predictions.
   steps.
 - **Solver**: bounded Wegstein acceleration on all extensive quantities of the recycle streams.
 - **Known limits**:
-  - gold has no size dimension (free grains of typical size 40 µm);
+  - gold has no size classes of its own: its grains have a single size, user-settable for
+    gold-bearing profiles (40 µm by default), which drives its liberation and behaviour;
   - Bond mode gives the same PSD to every mineral;
   - the cyclone d50 follows the full Plitt correlation (published constant 11.93, density
     term per particle, absolute CV term); typical accuracy ±20–30 %, to be validated against

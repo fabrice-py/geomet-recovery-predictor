@@ -50,6 +50,7 @@ ORE_PROFILES = {
         "au_hosts":     ["arsenopyrite", "pyrite_co"],# sulfures piegeant l'or
         "au_native_frac": 0.2,
         "au_gangue_frac": 0.1,
+        "au_grain_um": 40.0,                          # grains d'or natif (valeur type, a caler GRG)
     },
     "polymetallic_pb_cu_zn": {
         "minerals":     ["galena", "chalcopyrite", "sphalerite", "pyrite_co",
@@ -68,6 +69,7 @@ ORE_PROFILES = {
         # donnees de litterature ; valeurs de depart plausibles pour un gisement type Abitibi.
         "au_native_frac": 0.5,
         "au_gangue_frac": 0.5,
+        "au_grain_um": 40.0,
     },
 }
 

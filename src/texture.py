@@ -187,8 +187,26 @@ def median_size(stream):
 AU_FREE_GRAIN_UM = 40.0
 
 
+def gold_grain(stream):
+    """Taille des grains d'or natif du flux (um), valeur type a defaut."""
+    g = getattr(stream, "au_grain_um", None)
+    return float(g) if g and g > 0 else AU_FREE_GRAIN_UM
+
+
 def gold_particle_size(stream):
-    return min(median_size(stream), AU_FREE_GRAIN_UM)
+    """Taille d'une particule d'or libre : le grain, ou la particule si elle est plus petite."""
+    return min(median_size(stream), gold_grain(stream))
+
+
+def gold_liberation(stream):
+    """Liberation moyenne de l'or natif : meme loi de texture que les mineraux, avec x50 = taille
+    du grain d'or (l'or, tres minoritaire, n'a pas d'effet d'abondance), moyennee sur la
+    granulometrie du flux. Pilote la repartition de l'or natif en classes de liberation et la
+    part liberee de l'or de gangue."""
+    sizes = stream_sizes(stream)
+    w = total_psd(stream)
+    w = w / w.sum() if w.sum() > 0 else np.full(len(w), 1.0 / len(w))
+    return float(np.dot(w, law(sizes, gold_grain(stream))))
 
 
 def set_uniform_liberation(stream, value, minerals=None):

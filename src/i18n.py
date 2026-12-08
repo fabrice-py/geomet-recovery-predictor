@@ -30,6 +30,14 @@ TRANSLATIONS = {
     "ore_header": {"fr": "1. Minerai", "en": "1. Ore"},
     "feed_rate": {"fr": "Debit d'alimentation (t/h)", "en": "Feed rate (t/h)"},
     "feed_pct_solids": {"fr": "% solides de l'alimentation", "en": "Feed % solids"},
+    "au_grain": {"fr": "Taille des grains d'or (µm)", "en": "Gold grain size (µm)"},
+    "au_grain_help": {
+        "fr": "Taille typique des grains d'or natif (essai GRG / E-GRG, MEB). Pilote la "
+              "libération de l'or et sa récupération : l'or fin se libère tard et se perd sur "
+              "table, l'or grossier se libère tôt et se concentre dans la charge circulante.",
+        "en": "Typical native gold grain size (GRG / E-GRG test, SEM). Drives gold liberation "
+              "and recovery: fine gold liberates late and is lost on tables, coarse gold "
+              "liberates early and builds up in the circulating load."},
     "feed_pct_solids_help": {
         "fr": "Pulpe d'usine : 30-40 %. Minerai concassé alimentant un broyeur : 95-97 %. "
               "Les appareils diluent jusqu'à leur consigne mais ne peuvent pas épaissir.",
