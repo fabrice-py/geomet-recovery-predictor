@@ -1294,6 +1294,12 @@ if lancer:
     st.session_state["is_circuit"] = is_circuit
     st.session_state["is_multi"] = is_multi
     st.session_state["has_result"] = True
+    # On fige le MODE au moment du lancement (distinct du mode courant de la sidebar), car
+    # l'affichage des resultats doit refleter la simulation qui les a produits, pas le mode
+    # eventuellement change depuis dans la sidebar : ainsi on evite d'executer le bloc multi-voies
+    # sur des resultats de separation simple (et le KeyError sur multi_stages).
+    st.session_state["result_is_circuit"] = is_circuit
+    st.session_state["result_is_multi"] = is_multi
     if is_multi:
         st.session_state["multi_stages"] = multi_stages
         st.session_state["multi_returns"] = multi_returns
@@ -1310,8 +1316,8 @@ if st.session_state.get("has_result"):
     prop_lookup = st.session_state["prop_lookup"]
     assay_func = st.session_state["assay_func"]
     element = st.session_state["element"]
-    res_is_circuit = st.session_state["is_circuit"]
-    res_is_multi = st.session_state.get("is_multi", False)
+    res_is_circuit = st.session_state.get("result_is_circuit", False)
+    res_is_multi = st.session_state.get("result_is_multi", False)
     st.header(t("results", lang))
     st.subheader(t("feed_mineralogy", lang))
     st.dataframe([{t("mineral", lang): m, "%": round(v, 2)} for m, v in feed.modal.items()],
@@ -1470,7 +1476,18 @@ if st.session_state.get("has_result"):
                                         sweep_label=param_label(curve_req["sweep"], lang))
             st.markdown("---")
         st.markdown(f"### {t('final_tail', lang)}")
-        perf_table(feed, [(t("final_tail", lang), tail)], element)
+        # Rejet final affiche sur chaque metal cible du circuit (pas sur le metal global grise),
+        # pour coherence avec le rapport : ainsi on voit ce qui echappe de chaque metal vise.
+        _metaux_aff = []
+        for s in stages:
+            if s["unit_type"] in ("shaking_table", "spiral", "falcon", "magnetic", "flotation"):
+                mm = s.get("metal", element)
+                if mm not in _metaux_aff:
+                    _metaux_aff.append(mm)
+        if not _metaux_aff:
+            _metaux_aff = [element]
+        for mm in _metaux_aff:
+            perf_table(feed, [(f"{t('final_tail', lang)} ({mm})", tail)], mm)
         total_out = sum(c.solids_tph for c in concentrates.values()) + tail.solids_tph
         st.caption(f"Conservation masse : {total_out:.1f} t/h (alim {feed.solids_tph:.0f} t/h)")
         # ---- Collecte des donnees pour le rapport PDF (mode multi-voies) ----
@@ -1653,7 +1670,8 @@ if st.session_state.get("has_result"):
                     "teneur": rf.get(f"teneur_{m}_{u_m}", "-"), "unite": u_m,
                     "recup_metal": rf.get(f"recup_metal_{m}_%", "-")})
         donnees_rapport = {
-            "lang": lang, "minerai": profile_name or "-", "metal_suivi": element,
+            "lang": lang, "minerai": profile_name or "-",
+            "metal_suivi": ", ".join(metaux_cibles) if metaux_cibles else element,
             "f80_um": round(feed.p80_um, 1), "mode": "multi",
             "grid": list(st.session_state["grid"]),
             "psd_entree": list(feed.psd_curve),
@@ -1709,7 +1727,20 @@ if st.session_state.get("has_result"):
             mode_s = "cum" if view_s == t("psd_view_cum", lang) else "freq"
             plot_psd(grid_s, ground.psd_curve, ground.p80_um, mode_s, lang)
             st.session_state["simple_result"] = {"type": "broyage", "ground": ground}
+            # Collecte pour le rapport (mode simple, broyeur seul).
+            st.session_state["donnees_rapport"] = {
+                "lang": lang, "minerai": profile_name or "-", "metal_suivi": element,
+                "f80_um": round(feed.p80_um, 1), "mode": "simple",
+                "grid": list(grid_s), "psd_entree": list(feed.psd_curve), "psd_mode": "freq",
+                "etages": [{"nom": route_label("ball_mill", lang), "voie": "ball_mill",
+                            "reglages": dict(settings),
+                            "resultat": {"type": "broyage", "p80_in": round(feed.p80_um, 1),
+                                         "p80_out": round(ground.p80_um, 1)},
+                            "courbes": {"psd_out": list(ground.psd_curve),
+                                        "p80_out": round(ground.p80_um, 1)}}],
+            }
             st.markdown("---")
+            afficher_bloc_rapport(lang)
             st.stop()
 
         if unit_type == "hydrocyclone":
@@ -1732,7 +1763,20 @@ if st.session_state.get("has_result"):
             st.session_state["simple_result"] = {"type": "cyclone", "over": over,
                                                  "under": under, "d50": d50_s,
                                                  "sharpness": sharp_s}
+            # Collecte pour le rapport (mode simple, hydrocyclone seul).
+            st.session_state["donnees_rapport"] = {
+                "lang": lang, "minerai": profile_name or "-", "metal_suivi": element,
+                "f80_um": round(feed.p80_um, 1), "mode": "simple",
+                "grid": list(grid_s), "psd_entree": list(feed.psd_curve), "psd_mode": "freq",
+                "etages": [{"nom": route_label("hydrocyclone", lang), "voie": "hydrocyclone",
+                            "reglages": dict(settings),
+                            "resultat": {"type": "cyclone",
+                                         "p80_over": round(over.p80_um, 1),
+                                         "p80_under": round(under.p80_um, 1)},
+                            "courbes": {"d50": d50_s, "sharpness": sharp_s}}],
+            }
             st.markdown("---")
+            afficher_bloc_rapport(lang)
             st.stop()
 
         # Separateurs classiques (gravite, magnetique, flottation) : concentre / rejet.
@@ -1744,16 +1788,30 @@ if st.session_state.get("has_result"):
         st.subheader(t("performance", lang, el=element))
         perf_table(feed, [(t("concentrate", lang), conc), (t("tailings", lang), rejet)], element)
 
-        st.markdown("---")
-        unit_type = st.session_state["unit_type"]
-        settings = st.session_state["settings"]
-        unit = SeparationUnit(unit_type, settings)
-        conc, rejet = apply_unit_ui(feed, unit, prop_lookup=prop_lookup, assay_func=assay_func,
-                                    direct_d50=st.session_state.get("direct_d50"),
-                                    direct_ep=st.session_state.get("direct_ep"))
-
-        st.subheader(t("performance", lang, el=element))
-        perf_table(feed, [(t("concentrate", lang), conc), (t("tailings", lang), rejet)], element)
+        # Collecte pour le rapport (mode simple, separateur seul) : concentre + rejet sur le
+        # metal suivi global (un seul etage, un seul metal).
+        _u = "g/t" if element == "Au" else "%"
+        _rc = performance_row(feed, conc, element)
+        _rr = performance_row(feed, rejet, element)
+        st.session_state["donnees_rapport"] = {
+            "lang": lang, "minerai": profile_name or "-", "metal_suivi": element,
+            "f80_um": round(feed.p80_um, 1), "mode": "simple",
+            "grid": list(grid_s), "psd_entree": list(feed.psd_curve), "psd_mode": "freq",
+            "etages": [{"nom": route_label(unit_type, lang), "voie": unit_type,
+                        "reglages": dict(settings),
+                        "resultat": {"type": "concentre", "metal": element,
+                                     "recuperation": _rc.get(f"recup_metal_{element}_%", 0) / 100.0,
+                                     "teneur": f"{_rc.get(f'teneur_{element}_{_u}', '-')} {_u} {element}"}}],
+            "perf_polymetal": {"lignes": [
+                {"etage": route_label(unit_type, lang), "flux": "Produit final", "metal": element,
+                 "masse": _rc.get("masse_tph", "-"), "recup_masse": _rc.get("recup_massique_%", "-"),
+                 "teneur": _rc.get(f"teneur_{element}_{_u}", "-"), "unite": _u,
+                 "recup_metal": _rc.get(f"recup_metal_{element}_%", "-")},
+                {"etage": route_label(unit_type, lang), "flux": "Rejet final", "metal": element,
+                 "masse": _rr.get("masse_tph", "-"), "recup_masse": _rr.get("recup_massique_%", "-"),
+                 "teneur": _rr.get(f"teneur_{element}_{_u}", "-"), "unite": _u,
+                 "recup_metal": _rr.get(f"recup_metal_{element}_%", "-")}]},
+        }
 
         st.markdown("---")
         st.subheader(t("gr_curve_title", lang))
@@ -1803,6 +1861,8 @@ if st.session_state.get("has_result"):
                 st.pyplot(fig)
                 st.caption(t("kinetics_foot", lang, t=settings.get("residence_min", 0)))
 
+        afficher_bloc_rapport(lang)
+
     else:  # Circuit
         stage_configs = st.session_state["stage_configs"]
         if len(stage_configs) == 0:
@@ -1814,9 +1874,23 @@ if st.session_state.get("has_result"):
         tail = result["final_tail"]
 
         st.subheader(t("performance", lang, el=element))
-        streams_named = [(f"{t('concentrate', lang)} {name}", c) for name, c in concentrates.items()]
+        # Metaux valorisables presents dans le minerai (pas le metal global grise), pour afficher
+        # les performances de façon coherente avec le rapport : ainsi chaque flux est evalue sur
+        # les metaux reellement vises.
+        _metaux_diff = []
+        for mm in ["Cu", "Zn", "Pb", "Au", "Ag", "Fe", "Ni", "Co", "Sn"]:
+            teneur = feed.assays.get(mm, feed.assays.get(f"{mm}_gt", 0))
+            if teneur and teneur > 0.01:
+                _metaux_diff.append(mm)
+        if not _metaux_diff:
+            _metaux_diff = [element]
+        # Un tableau de performances par metal suivi : concentres + rejet final evalues sur ce metal.
+        streams_named = [(f"{t('concentrate', lang)} {name}", c)
+                         for name, c in concentrates.items()]
         streams_named.append((t("final_tail", lang), tail))
-        perf_table(feed, streams_named, element)
+        for mm in _metaux_diff:
+            st.markdown(f"**{mm}**")
+            perf_table(feed, streams_named, mm)
 
         st.markdown("---")
         st.subheader(t("gr_curve_title", lang))
@@ -1845,6 +1919,66 @@ if st.session_state.get("has_result"):
                 pts, element, sweep_p,
                 t("gr_title_circuit", lang, el=element, c=target_conc, p=sweep_p, s=stage_lbl),
                 sweep_label=param_label(sweep_p, lang))
+
+        # Collecte pour le rapport (flottation differentielle) : meme detail que le multi-voies
+        # (concentres par etage, bilan croise metaux x flux, bilan matiere), mais sans metal cible
+        # par etage : on suit TOUS les metaux valorisables presents dans le minerai (option 3).
+        metaux_suivis = []
+        for mm in ["Cu", "Zn", "Pb", "Au", "Ag", "Fe", "Ni", "Co", "Sn"]:
+            teneur = feed.assays.get(mm, feed.assays.get(f"{mm}_gt", 0))
+            if teneur and teneur > 0.01:
+                metaux_suivis.append(mm)
+        flux_sortie = [(name, c) for name, c in concentrates.items()]
+        flux_sortie.append(("__rejet_final__", tail))
+        labels_flux = list(concentrates.keys()) + ["__rejet_final__"]
+        etages_diff = []
+        for name, conc in concentrates.items():
+            cfg = next((c for c in stage_configs if c["name"] == name), {})
+            etages_diff.append({
+                "nom": name, "voie": "flotation",
+                "reglages": {k: v for k, v in cfg.items() if k != "name"},
+                "resultat": {"type": "concentre_diff"}})
+        bilan_croise = {"flux_labels": labels_flux, "lignes": []}
+        for m in metaux_suivis:
+            ligne = {"metal": m, "valeurs": [], "total": 0.0}
+            for (_, stream) in flux_sortie:
+                rec = metal_recovery(feed, stream, m)
+                ligne["valeurs"].append(round(rec, 2))
+                ligne["total"] += rec
+            ligne["total"] = round(ligne["total"], 2)
+            bilan_croise["lignes"].append(ligne)
+        masse_conc = sum(c.solids_tph for c in concentrates.values())
+        masse_rej = tail.solids_tph if tail is not None else 0.0
+        bilan_matiere = {
+            "alimentation": round(feed.solids_tph, 2),
+            "somme_concentres": round(masse_conc, 2),
+            "rejet_final": round(masse_rej, 2),
+            "total_sortie": round(masse_conc + masse_rej, 2),
+            "ecart_pct": round(100.0 * (masse_conc + masse_rej - feed.solids_tph)
+                               / feed.solids_tph, 2) if feed.solids_tph else 0.0,
+        }
+        rejet_final_multi = []
+        for m in metaux_suivis:
+            u_m = "g/t" if m in ("Au", "Ag") else "%"
+            rf = performance_row(feed, tail, m)
+            rejet_final_multi.append({
+                "metal": m, "masse": rf.get("masse_tph", "-"),
+                "recup_masse": rf.get("recup_massique_%", "-"),
+                "teneur": rf.get(f"teneur_{m}_{u_m}", "-"), "unite": u_m,
+                "recup_metal": rf.get(f"recup_metal_{m}_%", "-")})
+        st.session_state["donnees_rapport"] = {
+            "lang": lang, "minerai": profile_name or "-",
+            "metal_suivi": ", ".join(metaux_suivis) if metaux_suivis else element,
+            "f80_um": round(feed.p80_um, 1), "mode": "differentielle",
+            "grid": list(st.session_state["grid"]),
+            "psd_entree": list(feed.psd_curve), "psd_mode": "freq",
+            "etages": etages_diff,
+            "perf_polymetal": {"lignes": [], "rejet_final_multimetal": rejet_final_multi,
+                               "perf_globale": [], "bilan_matiere": bilan_matiere,
+                               "bilan_croise": bilan_croise},
+        }
+        afficher_bloc_rapport(lang)
+
 else:
     if not use_custom_minerals and not is_circuit:
         st.info(t("info_configure", lang))

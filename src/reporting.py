@@ -112,6 +112,7 @@ REPORT_TEXT = {
               "selectivity; the total per metal should approach 100%."},
     "bc_rejet_final": {"fr": "Rejet final", "en": "Final tails"},
     "bc_total": {"fr": "Total", "en": "Total"},
+    "lbl_metaux": {"fr": "Métaux suivis", "en": "Tracked metals"},
 }
 
 def pdf_vers_images(pdf_bytes, zoom=2.0):
@@ -176,7 +177,8 @@ def _section_entrees(donnees, styles, lang):
     mode_txt = _rt("mode_multi" if donnees["mode"] == "multi" else "mode_simple", lang)
     lignes = [
         [_rt("lbl_minerai", lang), profile_label(donnees.get("minerai", "-"), lang)],
-        [_rt("lbl_metal", lang), str(donnees.get("metal_suivi", "-"))],
+        [_rt("lbl_metaux" if donnees.get("mode") in ("multi", "differentielle") else "lbl_metal",
+             lang), str(donnees.get("metal_suivi", "-"))],
         [_rt("lbl_f80", lang), str(donnees.get("f80_um", "-"))],
         [_rt("lbl_mode", lang), mode_txt],
     ]
