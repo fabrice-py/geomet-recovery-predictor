@@ -181,4 +181,6 @@ coherent, coupled, end-to-end structure — not in plant-accurate predictions.
 - **Known limits**:
   - gold has no size dimension (free grains of typical size 40 µm);
   - Bond mode gives the same PSD to every mineral;
-  - the cyclone d50 scale constant still needs validation against measurements.
+  - the cyclone d50 follows the full Plitt correlation (published constant 11.93, density
+    term per particle, absolute CV term); typical accuracy ±20–30 %, to be validated against
+    measurements.
