@@ -219,6 +219,14 @@ TRANSLATIONS = {
     "col_density": {"fr": "Densite (g/cm3)", "en": "Density (g/cm3)"},
     "col_magnetic": {"fr": "Magnetisme", "en": "Magnetism"},
     "col_floatability": {"fr": "Flottabilite (0-1)", "en": "Floatability (0-1)"},
+    "col_grain": {"fr": "Taille de grain (µm)", "en": "Grain size (µm)"},
+    "col_grain_help": {
+        "fr": "Taille typique des grains du minéral dans le minerai (MLA/QEMSCAN). Pilote la "
+              "libération par classe granulométrique : des grains fins exigent un broyage fin. "
+              "Vide = valeur de la base pour un minéral connu, sinon 100 µm.",
+        "en": "Typical grain size of the mineral in the ore (MLA/QEMSCAN). Drives liberation per "
+              "size class: fine grains require fine grinding. Empty = database value for a "
+              "known mineral, otherwise 100 µm."},
     # ----- Courbe teneur-recuperation -----
     "gr_curve_title": {"fr": "Courbe teneur-recuperation", "en": "Grade-recovery curve"},
     "gr_curve_simple_caption": {

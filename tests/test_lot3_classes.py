@@ -155,3 +155,20 @@ def test_boucle_broyage_converge_or_inclus(modele):
     # L'or libre, dense, s'accumule dans la charge circulante (phenomene reel).
     under = res["node_outputs"]["cyc"]["underflow"]
     assert under.assays["Au_gt"] > 2 * f.assays["Au_gt"]
+
+
+def test_taille_de_grain_des_mineraux_personnalises():
+    """La taille de grain fournie pour un mineral personnalise pilote sa liberation."""
+    from data_models import Stream, LiberationState
+
+    def lib(grain):
+        props = {"minerai_x": {"density": 4.5, "magnetic": "diamagnetique",
+                               "floatability": 0.8, "grain_um": grain},
+                 "gangue_y": {"density": 2.7, "magnetic": "diamagnetique",
+                              "floatability": 0.1, "grain_um": 400.0}}
+        s = Stream(name="custom", solids_tph=100.0, modal={"minerai_x": 5.0, "gangue_y": 95.0},
+                   liberation=LiberationState(degree={"minerai_x": 1.0, "gangue_y": 1.0}),
+                   p80_um=150.0)
+        apply_p80(s, 150.0, mineral_props=props)
+        return s.liberation.degree["minerai_x"]
+    assert lib(20.0) < lib(100.0) < lib(400.0)
