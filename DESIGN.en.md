@@ -132,3 +132,32 @@ coherent, coupled, end-to-end structure — not in plant-accurate predictions.
 - Calibration of placeholder constants against measured data.
 - Richer hydrocyclone physics (density effect, apex/vortex finder).
 - Optional full connection editor for arbitrary topologies.
+
+---
+
+## Appendix: changes from the December 2026 audit
+
+**Lot 1: balances and consistency.**
+- A single liberation law (fineness normalised on the extended grid).
+- Gold is described by 6 conservative components (`gold.py`), carried in grams through
+  separations, merges and regrinding.
+- Flotation: floatability state per mineral, so a cell no longer re-floats what an identical
+  cell rejected.
+- Bond ×1.3 dry-grinding factor.
+- Material presets without global state.
+- Loop convergence tested on the full composition.
+
+**Lot 2: targeted physics.**
+- **Particle population**: each law is applied to free particles and to mixed particles (with
+  the SEM associates or, by default, with the rest of the ore), then recoveries are weighted,
+  not properties. Product liberation follows: L_conc = L·R_free/R.
+- **Flotation**: batch test, or continuous bank of N perfectly mixed cells,
+  R = Rmax·[1 − (1 + kτ/N)^−N].
+- **Mill**: imposed specific energy, or power (kW) divided by the actual mill throughput,
+  circulating load included.
+- **Water balance**:
+  - each unit dilutes its feed up to its set point, never thickens it, and works at the
+    effective density;
+  - concentrate and underflow take a typical % solids, tailings and overflow the rest;
+  - water additions are accounted for, and the water balance closes.
+- **P80**: log-size interpolation.

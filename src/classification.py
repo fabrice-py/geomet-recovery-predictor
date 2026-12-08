@@ -71,7 +71,8 @@ def cyclone_partition(size_um, d50, sharpness):
 
 
 def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
-                    sharpness=3.0, apply_p80_func=None, pct_solids=50.0):
+                    sharpness=3.0, apply_p80_func=None, pct_solids=50.0,
+                    underflow_pct_solids=70.0):
     """
     Partage un flux en overflow (fin) + underflow (grossier) par classification en taille,
     car chaque classe granulometrique va majoritairement d'un cote selon sa taille : ainsi
@@ -85,8 +86,13 @@ def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
     if stream.psd_curve is None:
         raise ValueError("classify_stream exige une PSD sur le flux (psd_curve).")
 
+    # Eau (Lot 2, B9) : dilution au puisard jusqu'a la consigne de % solides d'alimentation ;
+    # le d50 (Plitt) utilise la densite EFFECTIVE ; la sousverse emporte l'eau de son % solides
+    # cible, la surverse le reste.
+    from water import condition_feed, split_water, water_of
+    stream, added, pct_eff = condition_feed(stream, pct_solids)
     sizes = class_representative_sizes(grid)   # taille representative de chaque classe
-    d50, sharp = cyclone_cutpoint(diameter_cm, pressure_kpa, sharpness, pct_solids=pct_solids)
+    d50, sharp = cyclone_cutpoint(diameter_cm, pressure_kpa, sharpness, pct_solids=pct_eff)
     psd = stream.psd_curve
 
     # Pour chaque classe : fraction de sa masse qui part a l'underflow (le reste a l'overflow).
@@ -116,4 +122,7 @@ def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
 
     overflow = build(over_mass, mass_over, "overflow")
     underflow = build(under_mass, mass_under, "underflow")
+    split_water(water_of(stream), underflow, overflow, underflow_pct_solids)
+    overflow.water_added_tph = added
+    underflow.water_added_tph = 0.0
     return overflow, underflow

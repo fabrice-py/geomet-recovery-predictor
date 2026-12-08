@@ -66,7 +66,8 @@ def bond_product_p80(f80, work_index, energy_kwht):
 
 def grind_stream(stream, work_index, energy_kwht, grid=None, apply_p80_func=None,
                  pct_solids=75.0, mode="humide", filling_pct=37.0, comblement_u=1.0,
-                 modele="bond", ball_distribution=None, materiau="personnalise"):
+                 modele="bond", ball_distribution=None, materiau="personnalise",
+                 energy_mode="energie_specifique", power_kw=None):
     """
     Applique un broyage a un flux (en place) : P80 de sortie par Bond (energie effective),
     PSD de sortie (Rosin-Rammler en mode Bond, bilan de population en mode population), puis
@@ -75,6 +76,13 @@ def grind_stream(stream, work_index, energy_kwht, grid=None, apply_p80_func=None
     flottabilite (surfaces fraiches).
     materiau : preset de broyage ; son Wi (s'il est publie) remplace work_index, et ses
     constantes de selection sont passees explicitement (aucun etat global modifie).
+    energy_mode : "energie_specifique" (energy_kwht impose, par tonne de debit broyeur) ou
+    "puissance" (Lot 2, B5) : energie = power_kw / debit REEL du broyeur, charge circulante
+    comprise, si bien qu'une charge circulante elevee dilue l'energie au lieu d'en creer.
+    pct_solids : consigne de densite de pulpe ; l'alimentation est diluee jusqu'a la consigne
+    (jamais epaissie) et le broyeur travaille a la densite EFFECTIVE ; en voie seche la pulpe
+    est sechee. L'eau ajoutee/retiree est notee dans stream.water_added_tph (Lot 2, B9).
+    L'energie specifique effectivement appliquee est notee dans stream.specific_energy_kwht.
     apply_p80_func : conserve pour compatibilite, n'est plus utilise.
     Retour : le flux modifie.
     """
@@ -86,6 +94,14 @@ def grind_stream(stream, work_index, energy_kwht, grid=None, apply_p80_func=None
         f80 = p80_from_psd(grid, stream.psd_curve)
     else:
         f80 = stream.p80_um
+    from water import condition_feed, set_water
+    conditioned, added, pct_eff = condition_feed(stream, pct_solids, dry=(mode != "humide"))
+    set_water(stream, conditioned.water_tph)
+    stream.water_added_tph = added
+    pct_solids = pct_eff if mode == "humide" else pct_solids
+    if energy_mode == "puissance" and power_kw is not None and stream.solids_tph > 1e-9:
+        energy_kwht = float(power_kw) / stream.solids_tph
+    stream.specific_energy_kwht = float(energy_kwht)
     params = pg.material_params(materiau)
     wi_preset = pg.material_work_index(materiau)
     if wi_preset is not None:

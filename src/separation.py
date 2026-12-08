@@ -24,6 +24,7 @@ SEPARATION_SPECS = {
         "stroke_freq_hz": {"min": 4.0, "max": 7.0, "default": 5.5},
         "wash_water_lpm": {"min": 5.0, "max": 40.0, "default": 20.0},
         "pct_solids": {"min": 10.0, "max": 45.0, "default": 22.0},
+        "conc_pct_solids": {"min": 10.0, "max": 80.0, "default": 40.0},   # Lot 2 (B9)
         "_d50_range": (2.9, 6.5),   # plage de densité de coupure accessible
         "_ep_base": 0.8,           # netteté nominale (bonne)
     },
@@ -31,6 +32,7 @@ SEPARATION_SPECS = {
         "feed_rate_tph": {"min": 1.0, "max": 6.0, "default": 3.0},
         "splitter_pos": {"min": 0.2, "max": 0.8, "default": 0.5},
         "pct_solids": {"min": 10.0, "max": 45.0, "default": 22.0},
+        "conc_pct_solids": {"min": 10.0, "max": 80.0, "default": 45.0},   # Lot 2 (B9)
         "_d50_range": (3.2, 5.0),   # coupe plus haut, plus grossier
         "_ep_base": 0.55,           # tri moins net qu'une table
     },
@@ -38,6 +40,7 @@ SEPARATION_SPECS = {
         "rotation_g": {"min": 50.0, "max": 300.0, "default": 150.0},
         "fluid_water_lpm": {"min": 2.0, "max": 20.0, "default": 8.0},
         "pct_solids": {"min": 10.0, "max": 45.0, "default": 22.0},
+        "conc_pct_solids": {"min": 10.0, "max": 80.0, "default": 50.0},   # Lot 2 (B9)
         "_d50_range": (2.7, 4.0),   # la force G permet de couper plus bas (ultrafines)
         "_ep_base": 0.50,           # centrifuge : tri correct mais large
     },
@@ -47,6 +50,7 @@ SEPARATION_SPECS = {
         "field_tesla": {"min": 0.05, "max": 2.0, "default": 1.0},
         "drum_speed_rpm": {"min": 10.0, "max": 120.0, "default": 60.0},
         "pct_solids": {"min": 10.0, "max": 50.0, "default": 35.0},
+        "conc_pct_solids": {"min": 10.0, "max": 80.0, "default": 55.0},   # Lot 2 (B9)
     },
     "flotation": {
         "collector_type": {"choices": ["xanthate_SIBX", "PAX", "amine_inverse"],
@@ -55,8 +59,12 @@ SEPARATION_SPECS = {
         "frother_gpt": {"min": 5.0, "max": 60.0, "default": 25.0},
         "pulp_ph": {"min": 6.0, "max": 12.0, "default": 9.0},
         "residence_min": {"min": 2.0, "max": 20.0, "default": 8.0},
-       "rotor_speed_rpm": {"min": 800.0, "max": 1800.0, "default": 1200.0},
+        "rotor_speed_rpm": {"min": 800.0, "max": 1800.0, "default": 1200.0},
+        # Modele de cellule (Lot 2, B6) : essai batch (labo) ou banc continu de N cellules.
+        "cell_model": {"choices": ["batch", "continu"], "default": "batch"},
+        "n_cells": {"min": 1.0, "max": 20.0, "default": 4.0},
         "pct_solids": {"min": 10.0, "max": 50.0, "default": 32.0},
+        "conc_pct_solids": {"min": 10.0, "max": 60.0, "default": 30.0},   # Lot 2 (B9)
         "depressed_minerals": {"default": []},
         "activated_minerals": {"default": []},
     },
@@ -70,12 +78,18 @@ SEPARATION_SPECS = {
         "modele_broyage": {"choices": ["bond", "population"], "default": "bond"},
         "materiau": {"choices": ["personnalise", "marbre", "quartz", "coke"],
                      "default": "personnalise"},
+        # Lot 2 (B5) : energie specifique imposee, ou puissance du broyeur (kW) divisee par le
+        # debit REEL qui le traverse (charge circulante comprise).
+        "energy_mode": {"choices": ["energie_specifique", "puissance"],
+                        "default": "energie_specifique"},
+        "power_kw": {"min": 10.0, "max": 20000.0, "default": 1000.0},
     },
         "hydrocyclone": {
         "diameter_cm": {"min": 5.0, "max": 50.0, "default": 15.0},
         "pressure_kpa": {"min": 20.0, "max": 300.0, "default": 100.0},
         "pct_solids": {"min": 10.0, "max": 60.0, "default": 50.0},
         "continue_flux": {"choices": ["overflow", "underflow"], "default": "overflow"},
+        "underflow_pct_solids": {"min": 50.0, "max": 80.0, "default": 70.0},   # Lot 2 (B9)
     },
 }
 
@@ -113,7 +127,8 @@ class SeparationUnit:
 
 
 def separate(stream, recovery_by_mineral, gold_recovery=None,
-             conc_name="concentre", tail_name="rejet", assay_func=None, bin_recovery=None):
+             conc_name="concentre", tail_name="rejet", assay_func=None, bin_recovery=None,
+             free_recovery=None):
     """
     Partage d'un flux en concentre + rejet a partir d'une recuperation par mineral, car
     c'est l'operation commune a toutes les voies : ainsi chaque mineral voit sa masse
@@ -125,6 +140,9 @@ def separate(stream, recovery_by_mineral, gold_recovery=None,
     bin_recovery : {cle: np.ndarray} recuperation par classe de flottabilite (flottation),
     pour que les produits portent leur nouvel etat de flottabilite. Pour les autres voies,
     l'etat est transmis tel quel (le partage est suppose independant de la flottabilite).
+    free_recovery : {mineral: recuperation de la seule part LIBEREE}. Les particules libres et
+    mixtes ne se partagent pas de la meme facon : la liberation de chaque produit en decoule,
+    L_conc = L * R_libre / R et L_rejet = L * (1 - R_libre) / (1 - R) (Lot 2, B3).
     Aucun arrondi ici : on arrondit a l'affichage seulement.
     """
     import numpy as np
@@ -164,6 +182,21 @@ def separate(stream, recovery_by_mineral, gold_recovery=None,
             out[k] = b / tot if tot > 1e-15 else np.full(len(b), 1.0 / len(b))
         return out
 
+    def product_liberation(take_conc):
+        degree = dict(stream.liberation.degree)
+        if not free_recovery:
+            return degree
+        for m, lib in stream.liberation.degree.items():
+            if m not in free_recovery:
+                continue
+            r = recovery_by_mineral.get(m, 0.0)
+            rf = free_recovery[m]
+            if take_conc:
+                degree[m] = min(1.0, lib * rf / r) if r > 1e-12 else lib
+            else:
+                degree[m] = min(1.0, lib * (1.0 - rf) / (1.0 - r)) if r < 1.0 - 1e-12 else lib
+        return degree
+
     def build(mass_dict, name, comp_g, take_conc):
         total = sum(mass_dict.values())
         if total <= 1e-12:
@@ -174,7 +207,7 @@ def separate(stream, recovery_by_mineral, gold_recovery=None,
             assays = assay_func(modal) if assay_func is not None else assays_from_modal(modal)
             if comp_g is not None:
                 au.write(assays, {c: comp_g[c] / total for c in au.COMPONENTS})
-        lib = LiberationState(degree=dict(stream.liberation.degree),
+        lib = LiberationState(degree=product_liberation(take_conc),
                               classes=stream.liberation.classes,
                               associations=stream.liberation.associations)
         return Stream(

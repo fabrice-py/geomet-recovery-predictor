@@ -94,7 +94,7 @@ def p80_from_psd(grid, psd):
     points = sorted(points, key=lambda p: p[0])
     sizes = [p[0] for p in points]
     passings = [p[1] for p in points]
-    # Interpolation lineaire pour trouver la taille ou passant = 0.80.
+    # Interpolation pour trouver la taille ou passant = 0.80.
     target = 0.80
     if passings[-1] <= target:
         return float(sizes[-1])      # tout est fin : P80 au-dela de la borne max
@@ -104,5 +104,7 @@ def p80_from_psd(grid, psd):
         if passings[i] <= target <= passings[i + 1]:
             # interpolation lineaire
             frac = (target - passings[i]) / (passings[i + 1] - passings[i])
-            return float(sizes[i] + frac * (sizes[i + 1] - sizes[i]))
+            # Interpolation en LOG de la taille (Lot 2, B10), car les series de tamis sont
+            # geometriques et la courbe passante est quasi lineaire en log(taille).
+            return float(np.exp(np.log(sizes[i]) + frac * (np.log(sizes[i + 1]) - np.log(sizes[i]))))
     return float(sizes[-1])

@@ -164,14 +164,17 @@ def apply_node(unit_type, settings, feed_stream, prop_lookup=None, assay_func=No
                      comblement_u=settings.get("comblement_u", 1.0),
                      modele=settings.get("modele_broyage", "bond"),
                      ball_distribution=settings.get("ball_distribution"),
-                     materiau=settings.get("materiau", "personnalise"))
+                     materiau=settings.get("materiau", "personnalise"),
+                     energy_mode=settings.get("energy_mode", "energie_specifique"),
+                     power_kw=settings.get("power_kw"))
         return {"out": ground}
     
     if unit_type == "hydrocyclone":
         over, under = classify_stream(
             feed_stream, diameter_cm=settings.get("diameter_cm", 15.0),
             pressure_kpa=settings.get("pressure_kpa", 100.0), grid=grid,
-            apply_p80_func=apply_p80_func, pct_solids=settings.get("pct_solids", 50.0))
+            apply_p80_func=apply_p80_func, pct_solids=settings.get("pct_solids", 50.0),
+            underflow_pct_solids=settings.get("underflow_pct_solids", 70.0))
         return {"overflow": over, "underflow": under}
 
     # Separateurs classiques (gravite, magnetique, flottation).
@@ -246,13 +249,18 @@ def merge_streams(streams, grid=None, assay_func=None):
     for s in streams:
         keys |= set(s.flot_bins or {})
     if keys:
-        from laws_flotation import uniform_bins, FREE_GOLD_KEY
+        from laws_flotation import uniform_bins, FREE_GOLD_KEY, LOCKED_SUFFIX
         bins = {}
         for k in keys:
             if k == FREE_GOLD_KEY:
                 w_raw = [(s.assays.get("Au_free_gt", 0.0)) * s.solids_tph for s in streams]
+            elif k.endswith(LOCKED_SUFFIX):
+                mk = k[:-len(LOCKED_SUFFIX)]
+                w_raw = [w * (1.0 - s.liberation.degree.get(mk, 1.0))
+                         for w, s in zip(mass_m.get(mk, [0.0] * len(streams)), streams)]
             else:
-                w_raw = mass_m.get(k, [0.0] * len(streams))
+                w_raw = [w * s.liberation.degree.get(k, 1.0)
+                         for w, s in zip(mass_m.get(k, [0.0] * len(streams)), streams)]
             tot = sum(w_raw)
             if tot <= 1e-15:
                 continue
@@ -331,6 +339,7 @@ def solve_once(flowsheet, feed, prop_lookup=None, assay_func=None,
 
     node_outputs = {}
     node_feeds = {}
+    node_water = {}      # eau ajoutee (>0) ou retiree (<0) par noeud, t/h (Lot 2, B9)
     finals = []
 
     while queue:
@@ -345,6 +354,8 @@ def solve_once(flowsheet, feed, prop_lookup=None, assay_func=None,
                               prop_lookup=prop_lookup, assay_func=assay_func,
                               grid=grid, apply_p80_func=apply_p80_func)
             node_outputs[node_id] = outs
+            node_water[node_id] = sum(getattr(st, "water_added_tph", 0.0) or 0.0
+                                      for st in outs.values() if st is not None)
             # Router chaque sortie vers ses destinataires.
             for out_name, stream in outs.items():
                 for dst in dest_of.get((node_id, out_name), []):
@@ -359,7 +370,8 @@ def solve_once(flowsheet, feed, prop_lookup=None, assay_func=None,
                 if in_deg[c["to"]] == 0:
                     queue.append(c["to"])
 
-    return {"node_outputs": node_outputs, "finals": finals, "node_feeds": node_feeds}
+    return {"node_outputs": node_outputs, "finals": finals, "node_feeds": node_feeds,
+            "node_water": node_water}
 
 def find_tear_edges(flowsheet):
     """
@@ -498,9 +510,22 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
     converged = (status == "converged")
     return {"node_outputs": res["node_outputs"], "finals": res["finals"],
             "node_feeds": res.get("node_feeds", {}),
+            "water_balance": water_balance(feed, res),
             "n_iter": n_iter, "converged": converged, "status": status,
             "tear_debits": prev_debits if converged else [round(d, 2) for d in new_debits],
             "n_tears": len(tears), "history": history}
+def water_balance(feed, res):
+    """Bilan eau d'un circuit resolu (Lot 2, B9) : eau de l'alimentation + eau ajoutee aux
+    noeuds (dilutions, moins le sechage) = eau des produits finaux."""
+    from water import water_of
+    added = sum(res.get("node_water", {}).values())
+    w_feed = water_of(feed)
+    w_out = sum(water_of(s) for _, s in res["finals"])
+    return {"eau_alimentation_tph": w_feed, "eau_ajoutee_tph": added,
+            "eau_produits_tph": w_out, "ecart_tph": w_feed + added - w_out,
+            "par_noeud_tph": dict(res.get("node_water", {}))}
+
+
 def _stream_vector(stream):
     """Vecteur extensif d'un flux (t/h par mineral trie, t/h par classe, g/h d'or par
     composante), car la convergence doit porter sur toute la composition."""
@@ -508,7 +533,8 @@ def _stream_vector(stream):
     if stream is None:
         return np.zeros(0)
     m = stream.solids_tph
-    parts = [m * stream.modal[k] / 100.0 for k in sorted(stream.modal)]
+    from water import water_of
+    parts = [m * stream.modal[k] / 100.0 for k in sorted(stream.modal)] + [water_of(stream)]
     if stream.psd_curve is not None:
         parts += [m * p for p in stream.psd_curve]
     if au.has_gold(stream.assays):
@@ -628,4 +654,5 @@ def run_series_as_graph(feed, stages, prop_lookup=None, assay_func=None,
     return {"concentrates": concentrates, "final_tail": final_tail,
             "stage_feeds": stage_feeds, "mill_outputs": mill_outputs,
             "cyclone_outputs": cyclone_outputs, "circulating": res,
-            "node_outputs": node_outputs, "flowsheet": fs}
+            "node_outputs": node_outputs, "flowsheet": fs,
+            "water_balance": res.get("water_balance")}

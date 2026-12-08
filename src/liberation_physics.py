@@ -126,3 +126,50 @@ def effective_floatability_assoc(mineral, f_pur, lib, associations, floatabiliti
         f_locked += frac * f_mix
 
     return lib * f_pur + (1.0 - lib) * f_locked
+
+# --- Lot 2 (B3) : recuperation par population de particules -------------------------------
+# Moyenner une propriete (densite, susceptibilite, flottabilite) PUIS appliquer une courbe de
+# partage non lineaire biaise le resultat (inegalite de Jensen) : une particule mixte a 50 %
+# ne se comporte pas comme "75 % de la particule pure". On applique donc la loi a CHAQUE type de
+# particule (libre, mixte avec chaque associe) et l'on pondere les RECUPERATIONS :
+#     R = L * P(pur) + (1 - L) * somme_i f_i * P(mixte avec i)
+
+def locked_partners(mineral, associations, modal, value_of, mean_func=None):
+    """Partenaires de la fraction NON liberee d'un mineral : liste de (fraction, valeur du
+    partenaire). Avec associations MEB : les associes declares. Sans donnee (fallback) : un
+    partenaire unique representant le RESTE du minerai (moyenne massique des autres mineraux),
+    car une particule mixte est faite du mineral et de ce qui l'entoure.
+    value_of : fonction mineral -> propriete (densite, susceptibilite, flottabilite).
+    Renvoie [] si le mineral est seul (pas de partenaire possible)."""
+    assoc = (associations or {}).get(mineral)
+    if assoc:
+        total = sum(assoc.values())
+        if total > 1e-12:
+            return [(v / total, value_of(k)) for k, v in assoc.items() if v > 0]
+    others = {m: p for m, p in modal.items() if m != mineral and p > 0}
+    tot = sum(others.values())
+    if tot <= 1e-12:
+        return []
+    return [(1.0, (mean_func or others_mean)(others, value_of))]
+
+
+def others_mean(others, value_of):
+    """Moyenne massique d'une propriete sur un ensemble {mineral: masse}."""
+    tot = sum(others.values())
+    return sum(p * value_of(m) for m, p in others.items()) / tot
+
+
+def others_density(others, density_of):
+    """Densite du reste du minerai : moyenne HARMONIQUE massique (les volumes s'additionnent)."""
+    tot = sum(others.values())
+    inv = sum(p / tot / density_of(m) for m, p in others.items())
+    return 1.0 / inv if inv > 1e-12 else 2.65
+
+
+def population_recovery(lib, p_free, partners, p_of_mix):
+    """R = L * p_free + (1 - L) * somme f_i * p_of_mix(valeur_partenaire_i).
+    Sans partenaire, la fraction non liberee se comporte comme la part libre."""
+    if not partners:
+        return p_free
+    p_locked = sum(f * p_of_mix(v) for f, v in partners)
+    return lib * p_free + (1.0 - lib) * p_locked

@@ -334,3 +334,33 @@ Python 3.11 · NumPy · pandas · SciPy · scikit-learn · XGBoost · Matplotlib
 · Jupyter · pytest · ruff · (GitHub Actions en finition)
 
 Environnement conda isolé : `geomet-recovery`.
+
+---
+
+## Annexe : évolutions issues de l'audit de décembre 2026
+
+**Lot 1 : bilans et cohérence.**
+- Une seule loi de libération (finesse normalisée sur la grille étendue).
+- L'or est décrit en 6 composantes conservatives (`gold.py`), transportées en grammes par les
+  séparations, les mélanges et le rebroyage.
+- Flottation : état de flottabilité par minéral, si bien qu'une cellule ne re-flotte plus ce
+  qu'une cellule identique a refusé.
+- Facteur de Bond ×1,3 en broyage à sec.
+- Presets matériau sans état global.
+- Convergence des boucles testée sur la composition complète.
+
+**Lot 2 : physique ciblée.**
+- **Population de particules** : chaque loi est appliquée aux particules libres et aux
+  particules mixtes (avec les associés MEB ou, à défaut, avec le reste du minerai), puis on
+  pondère les récupérations, et non les propriétés. La libération des produits en découle :
+  L_conc = L·R_libre/R.
+- **Flottation** : essai batch, ou banc continu de N cellules en mélange parfait,
+  R = Rmax·[1 − (1 + kτ/N)^−N].
+- **Broyeur** : énergie spécifique imposée, ou puissance (kW) divisée par le débit réel du
+  broyeur, charge circulante comprise.
+- **Bilan eau** :
+  - chaque appareil dilue son alimentation jusqu'à sa consigne, sans jamais l'épaissir, et
+    travaille à la densité effective ;
+  - concentré et sousverse prennent un % solides type, le rejet et la surverse le reste ;
+  - les ajouts d'eau sont comptabilisés, et le bilan eau boucle.
+- **P80** : interpolation en log de la taille.
