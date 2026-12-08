@@ -1,6 +1,9 @@
 """Tests du Lot 2 de l'audit : population de particules (libres / mixtes), liberation des
 produits, modele de cellule, interpolation log du P80, broyeur pilote en puissance, bilan eau."""
+import numpy as np
 import pytest
+
+import texture as tx
 
 from circuit import run_series, apply_unit
 from comminution import grind_stream
@@ -21,7 +24,7 @@ FLOT = {"collector_type": "xanthate_SIBX", "collector_gpt": 150, "frother_gpt": 
 def iron_feed(lib):
     f = generate_feed("iron_flotation", 1, seed=1)[0]
     apply_p80(f, 150)
-    f.liberation.degree = {m: lib for m in f.modal}
+    tx.set_uniform_liberation(f, lib)
     return f
 
 
@@ -32,7 +35,7 @@ def test_gravite_ponderee_par_population():
     f = iron_feed(0.6)
     unit = SeparationUnit("shaking_table", {"deck_slope_deg": 3.0})
     d50, ep = gravity_cutpoint(unit)
-    reco = gravity_recovery(f, d50, ep)
+    reco = gravity_recovery(f, d50, ep)   # sans type d'appareil : pas d'effet de taille
     rho = get_densities()
     others = {m: p for m, p in f.modal.items() if m != "hematite"}
     rho_rest = others_density(others, lambda m: rho[m])
@@ -56,8 +59,8 @@ def test_mauvaise_liberation_degrade_la_selectivite(unit):
 def test_flottation_liberation_degrade_le_metal_valorisable():
     f_good = generate_feed("polymetallic_refractory_au", 1, seed=3)[0]
     f_poor = generate_feed("polymetallic_refractory_au", 1, seed=3)[0]
-    f_good.liberation.degree = {m: 0.95 for m in f_good.modal}
-    f_poor.liberation.degree = {m: 0.5 for m in f_poor.modal}
+    tx.set_uniform_liberation(f_good, 0.95)
+    tx.set_uniform_liberation(f_poor, 0.5)
     unit = SeparationUnit("flotation", dict(FLOT))
     assert flotation_recovery(f_poor, unit)["chalcopyrite"] < flotation_recovery(f_good, unit)["chalcopyrite"]
     assert flotation_recovery(f_poor, unit)["gangue_silicate"] > flotation_recovery(f_good, unit)["gangue_silicate"]
@@ -68,11 +71,11 @@ def test_liberation_des_produits():
     f = iron_feed(0.7)
     conc, tail = apply_unit(f, SeparationUnit("shaking_table", {"deck_slope_deg": 3.0}))
     assert conc.liberation.degree["hematite"] > 0.7 > tail.liberation.degree["hematite"]
-    # Bilan de la part liberee : masse libre conc + rejet = masse libre alimentation.
-    m_feed = f.solids_tph * f.modal["hematite"] / 100 * 0.7
-    m_out = sum(s.solids_tph * s.modal["hematite"] / 100 * s.liberation.degree["hematite"]
-                for s in (conc, tail))
-    assert m_out == pytest.approx(m_feed, rel=1e-9)
+    # Bilan de la part liberee, classe par classe : libre conc + libre rejet = libre alimentation.
+    def free_mass(s):
+        return (s.solids_tph * s.modal["hematite"] / 100 * tx.mineral_psd(s, "hematite")
+                * tx.class_liberation(s, "hematite"))
+    np.testing.assert_allclose(free_mass(conc) + free_mass(tail), free_mass(f), rtol=1e-9, atol=1e-12)
 
 
 # ---------------------------------------------------------------- B6 : modele de cellule

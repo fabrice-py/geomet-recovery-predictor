@@ -8,6 +8,10 @@ machine, produit la récupération par minéral qu'attend la machinerie separate
 
 import math
 
+import numpy as np
+
+import texture as tx
+
 from mineral_properties import get_densities
 from liberation_physics import (mixed_density, locked_partners, others_density,
                                 population_recovery)
@@ -51,7 +55,7 @@ def solids_effect_gravity(pct_solids, optimum=22.0):
         return 1.0 + 0.020 * ecart       # dense : Ep monte plus vite
     return 1.0 + 0.010 * abs(ecart)      # dilue : Ep monte doucement
 
-def gravity_recovery(stream, d50, ep, densities=None, detailed=False):
+def gravity_recovery(stream, d50, ep, densities=None, detailed=False, unit_type=None):
     """
     Récupération par minéral pour un concentrateur gravimétrique, car c'est le produit
     final qu'attend separate() : ainsi on calcule, pour chaque minéral, sa densité
@@ -72,22 +76,49 @@ def gravity_recovery(stream, d50, ep, densities=None, detailed=False):
         for m, props in densities.items():
             merged[m] = props["density"] if isinstance(props, dict) else props
         densities = merged
-    # Population de particules (Lot 2, B3) : la part liberee a la densite du mineral pur, la part
-    # non liberee forme des particules mixtes (50/50 en masse, densite harmonique) avec ses
-    # associes MEB, ou a defaut avec le reste du minerai ; on applique la courbe de partage a
-    # chaque type de particule et l'on pondere les recuperations.
+    # Population de particules (Lot 2, B3), PAR CLASSE granulometrique (Lot 3) : part liberee a
+    # la densite du mineral pur, part non liberee en particules mixtes (50/50 en masse, densite
+    # harmonique) avec ses associes MEB ou, a defaut, le reste du minerai ; la liberation de
+    # chaque classe pondere les deux. L'efficacite de l'appareil selon la taille (pertes des
+    # fines et des trop grossiers, B1) multiplie la probabilite de partage.
     associations = getattr(stream.liberation, "associations", None)
+    eta = size_efficiency(stream, unit_type)
     recovery, free = {}, {}
     for m in stream.modal:
-        lib = stream.liberation.degree.get(m, 1.0)
+        L = tx.class_liberation(stream, m)
         rho = densities[m]
         partners = locked_partners(m, associations, stream.modal,
                                    lambda x: densities.get(x, 2.65), mean_func=others_density)
-        free[m] = partition_probability(rho, d50, ep)
-        recovery[m] = population_recovery(
-            lib, free[m], partners,
-            lambda rho_b: partition_probability(mixed_density(rho, rho_b), d50, ep))
-    return (recovery, free) if detailed else recovery
+        p_free = partition_probability(rho, d50, ep)
+        p_lock = (sum(f * partition_probability(mixed_density(rho, rb), d50, ep) for f, rb in partners)
+                  if partners else p_free)
+        free[m] = eta * p_free
+        recovery[m] = eta * (L * p_free + (1.0 - L) * p_lock)
+    if detailed:
+        return recovery, free
+    return {m: tx.overall(stream, m, r) for m, r in recovery.items()}
+
+
+# Efficacite granulometrique des concentrateurs (Lot 3, B1) : (taille sous laquelle les fines
+# sont perdues dans les schlamms, taille au-dessus de laquelle les grossiers ne stratifient
+# plus), en um. Valeurs types de la litterature, a caler sur essais.
+GRAVITY_SIZE_RANGE = {
+    "shaking_table": (40.0, 2000.0),
+    "spiral": (75.0, 1000.0),
+    "falcon": (10.0, 500.0),
+}
+
+
+def size_efficiency(stream, unit_type, sizes=None):
+    """Fraction des particules de chaque classe effectivement soumise au tri (le reste part au
+    rejet) : eta(x) = 1/(1+(x_fin/x)^2) * 1/(1+(x/x_gros)^4). Sans type d'appareil : 1."""
+    if sizes is None:
+        sizes = tx.stream_sizes(stream)
+    sizes = np.asarray(sizes, dtype=float)
+    if unit_type not in GRAVITY_SIZE_RANGE:
+        return np.ones(len(sizes))
+    lo, hi = GRAVITY_SIZE_RANGE[unit_type]
+    return 1.0 / (1.0 + (lo / sizes) ** 2) / (1.0 + (sizes / hi) ** 4)
 
 def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
     """
@@ -124,9 +155,12 @@ def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
     # effective plus basse et se recupere moins bien : ainsi on applique la courbe de
     # partage a chaque classe (bien libere ~19, moyen ~11, enchasse ~7), ce qui etale la
     # courbe teneur-recuperation au lieu d'un "tout ou rien".
-    p_nat_lib = partition_probability(19.0, d50, ep)
-    p_nat_med = partition_probability(11.0, d50, ep)
-    p_nat_lock = partition_probability(7.0, d50, ep)
+    # Or libre : grains fins (Lot 3), l'efficacite granulometrique de l'appareil s'applique a la
+    # taille typique des grains d'or liberes (min(P50 du flux, 40 um)).
+    eta_au = float(size_efficiency(stream, unit.unit_type, [tx.gold_particle_size(stream)])[0])
+    p_nat_lib = eta_au * partition_probability(19.0, d50, ep)
+    p_nat_med = eta_au * partition_probability(11.0, d50, ep)
+    p_nat_lock = eta_au * partition_probability(7.0, d50, ep)
     comp = au_components(stream.assays)
     au_native_total = comp["native_liberated"] + comp["native_medium"] + comp["native_locked"]
     native_recovered = (comp["native_liberated"] * p_nat_lib + comp["native_medium"] * p_nat_med
@@ -136,7 +170,7 @@ def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
     # d'or mal degage de la silice se comporte comme un composite plus leger.
     # Melange en masse -> densite HARMONIQUE (les volumes s'additionnent), pas arithmetique.
     rho_gangue_eff = mixed_density(rho_gold, rho_gangue, w_a=lib_gangue)
-    p_gangue = partition_probability(rho_gangue_eff, d50, ep)
+    p_gangue = eta_au * partition_probability(rho_gangue_eff, d50, ep)
 
     # Or sulfures : densite effective or/sulfure, mais on la pondere par la recuperation
     # gravimetrique reelle des sulfures hotes, car l'or suit ses hotes : si les sulfures ne
@@ -144,7 +178,7 @@ def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
     hosts = ["pyrite_co", "arsenopyrite"]
     host_mass = {h: stream.modal.get(h, 0.0) for h in hosts}
     total_host = sum(host_mass.values())
-    host_grav = (sum(mineral_recovery.get(h, 0.0) * host_mass[h] for h in hosts)
+    host_grav = (sum(tx.overall(stream, h, mineral_recovery.get(h, 0.0)) * host_mass[h] for h in hosts)
                  / total_host) if total_host > 1e-9 else 0.0
 
     native_rate = (native_recovered / au_native_total) if au_native_total > 1e-9 else 0.0

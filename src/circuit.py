@@ -36,7 +36,8 @@ def apply_unit(stream, unit, conc_name="concentre", tail_name="rejet",  prop_loo
 
     if unit.unit_type in ("shaking_table", "spiral", "falcon"):
         d50, ep = cut_override if cut_override else gravity_cutpoint(eff_unit)
-        reco, free = gravity_recovery(stream, d50, ep, densities=prop_lookup, detailed=True)
+        reco, free = gravity_recovery(stream, d50, ep, densities=prop_lookup, detailed=True,
+                                      unit_type=unit.unit_type)
         au = gold_gravity_recovery(stream, reco, eff_unit, d50=d50, ep=ep)
         conc, tail = separate(stream, reco, gold_recovery=au, conc_name=conc_name,
                               tail_name=tail_name, assay_func=assay_func, free_recovery=free)

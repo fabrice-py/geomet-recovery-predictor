@@ -130,41 +130,52 @@ def separate(stream, recovery_by_mineral, gold_recovery=None,
              conc_name="concentre", tail_name="rejet", assay_func=None, bin_recovery=None,
              free_recovery=None):
     """
-    Partage d'un flux en concentre + rejet a partir d'une recuperation par mineral, car
-    c'est l'operation commune a toutes les voies : ainsi chaque mineral voit sa masse
-    repartie selon son taux, puis on reconstruit entierement les deux flux de sortie.
+    Partage d'un flux en concentre + rejet, operation commune a toutes les voies.
 
-    gold_recovery : float (meme taux pour tout l'or) ou dict par mode/sous-classe (voir
-    gold.component_rates). Chaque composante d'or est transportee en GRAMMES, si bien que
-    l'or total des produits egale toujours celui de l'alimentation.
-    bin_recovery : {cle: np.ndarray} recuperation par classe de flottabilite (flottation),
-    pour que les produits portent leur nouvel etat de flottabilite. Pour les autres voies,
-    l'etat est transmis tel quel (le partage est suppose independant de la flottabilite).
-    free_recovery : {mineral: recuperation de la seule part LIBEREE}. Les particules libres et
-    mixtes ne se partagent pas de la meme facon : la liberation de chaque produit en decoule,
-    L_conc = L * R_libre / R et L_rejet = L * (1 - R_libre) / (1 - R) (Lot 2, B3).
+    recovery_by_mineral : {mineral: taux} ou taux est un scalaire OU un tableau PAR CLASSE
+    granulometrique (Lot 3) ; la masse de chaque (mineral, classe) est repartie selon son taux,
+    si bien que chaque produit recoit sa PSD propre par mineral, sa PSD totale et sa mineralogie.
+    free_recovery : idem pour la seule part LIBEREE ; la liberation par classe des produits en
+    decoule, L_conc = L * R_libre / R et L_rejet = L * (1 - R_libre) / (1 - R).
+    gold_recovery : float ou dict par mode/sous-classe (gold.component_rates) ; l'or est
+    transporte en grammes par composante.
+    bin_recovery : {cle: tableau (classes x etats)} recuperation par etat de flottabilite.
     Aucun arrondi ici : on arrondit a l'affichage seulement.
     """
     import numpy as np
     import gold as au
+    import texture as tx
 
     minerals = list(stream.modal.keys())
-    feed_mass = {m: stream.solids_tph * stream.modal[m] / 100.0 for m in minerals}
-    conc_mass = {m: feed_mass[m] * recovery_by_mineral.get(m, 0.0) for m in minerals}
-    tail_mass = {m: feed_mass[m] - conc_mass[m] for m in minerals}
+    nc = tx.n_classes(stream)
+    has_classes = stream.psd_curve is not None
 
-    # Or : grammes par composante, repartis selon le taux de chaque composante.
+    def as_classes(v):
+        a = np.asarray(v, dtype=float)
+        return np.full(nc, float(a)) if a.ndim == 0 else a
+
+    feed_c, conc_c, rec_c, free_c = {}, {}, {}, {}
+    for m in minerals:
+        feed_c[m] = stream.solids_tph * stream.modal[m] / 100.0 * tx.mineral_psd(stream, m)
+        rec_c[m] = np.clip(as_classes(recovery_by_mineral.get(m, 0.0)), 0.0, 1.0)
+        conc_c[m] = feed_c[m] * rec_c[m]
+        if free_recovery and m in free_recovery:
+            free_c[m] = np.clip(as_classes(free_recovery[m]), 0.0, 1.0)
+    tail_c = {m: feed_c[m] - conc_c[m] for m in minerals}
+    # Recuperation globale par mineral (pour l'or de gangue enferme, qui suit la gangue).
+    rec_overall = {m: (conc_c[m].sum() / feed_c[m].sum()) if feed_c[m].sum() > 0 else 0.0
+                   for m in minerals}
+
     gold_present = au.has_gold(stream.assays)
     if gold_present:
         comp_feed_g = {c: v * stream.solids_tph for c, v in au.components(stream.assays).items()}
-        rates = au.component_rates(gold_recovery, recovery_by_mineral, stream.modal)
+        rates = au.component_rates(gold_recovery, rec_overall, stream.modal)
         comp_conc_g = {c: comp_feed_g[c] * rates[c] for c in au.COMPONENTS}
         comp_tail_g = {c: comp_feed_g[c] - comp_conc_g[c] for c in au.COMPONENTS}
     else:
         comp_conc_g = comp_tail_g = None
 
-    # Etat de flottabilite des produits.
-    def split_bins(take_conc):
+    def split_bins(take_conc, mass_c):
         src = stream.flot_bins or {}
         keys = set(src) | set(bin_recovery or {})
         if not keys:
@@ -172,59 +183,81 @@ def separate(stream, recovery_by_mineral, gold_recovery=None,
         out = {}
         for k in keys:
             if k in src:
-                b = np.asarray(src[k], dtype=float)
+                b = np.array(src[k], dtype=float)
             else:
-                b = np.full(len(bin_recovery[k]), 1.0 / len(bin_recovery[k]))
+                shape = np.shape(bin_recovery[k])
+                b = np.full(shape, 1.0 / shape[-1])
             if bin_recovery and k in bin_recovery:
                 r = np.asarray(bin_recovery[k], dtype=float)
                 b = b * (r if take_conc else (1.0 - r))
-            tot = b.sum()
-            out[k] = b / tot if tot > 1e-15 else np.full(len(b), 1.0 / len(b))
+            tot = b.sum(axis=-1, keepdims=True)
+            uniform = np.full(b.shape, 1.0 / b.shape[-1])
+            out[k] = np.where(tot > 1e-15, b / np.where(tot > 1e-15, tot, 1.0), uniform)
         return out
 
     def product_liberation(take_conc):
         degree = dict(stream.liberation.degree)
-        if not free_recovery:
-            return degree
-        for m, lib in stream.liberation.degree.items():
-            if m not in free_recovery:
-                continue
-            r = recovery_by_mineral.get(m, 0.0)
-            rf = free_recovery[m]
-            if take_conc:
-                degree[m] = min(1.0, lib * rf / r) if r > 1e-12 else lib
-            else:
-                degree[m] = min(1.0, lib * (1.0 - rf) / (1.0 - r)) if r < 1.0 - 1e-12 else lib
-        return degree
+        classes = {}
+        for m in minerals:
+            L = tx.class_liberation(stream, m)
+            if m in free_c:
+                r, rf = rec_c[m], free_c[m]
+                if take_conc:
+                    Lp = np.where(r > 1e-12, L * rf / np.where(r > 1e-12, r, 1.0), L)
+                else:
+                    Lp = np.where(r < 1 - 1e-12, L * (1 - rf) / np.where(r < 1 - 1e-12, 1 - r, 1.0), L)
+                L = np.clip(Lp, 0.0, 1.0)
+            classes[m] = L
+        return degree, classes
 
-    def build(mass_dict, name, comp_g, take_conc):
-        total = sum(mass_dict.values())
+    def build(mass_c, name, comp_g, take_conc):
+        total = sum(v.sum() for v in mass_c.values())
+        degree, classes = product_liberation(take_conc)
         if total <= 1e-12:
             modal = {m: 0.0 for m in minerals}
             assays = {}
+            psd, mpsd = stream.psd_curve, stream.mineral_psd
         else:
-            modal = {m: mass_dict[m] / total * 100.0 for m in minerals}
+            modal = {m: mass_c[m].sum() / total * 100.0 for m in minerals}
             assays = assay_func(modal) if assay_func is not None else assays_from_modal(modal)
             if comp_g is not None:
                 au.write(assays, {c: comp_g[c] / total for c in au.COMPONENTS})
-        lib = LiberationState(degree=product_liberation(take_conc),
-                              classes=stream.liberation.classes,
-                              associations=stream.liberation.associations)
-        return Stream(
+            if has_classes:
+                psd_arr = sum(mass_c.values()) / total
+                psd = psd_arr.tolist()
+                mpsd = {m: (mass_c[m] / mass_c[m].sum()) if mass_c[m].sum() > 1e-15
+                        else tx.mineral_psd(stream, m) for m in minerals}
+            else:
+                psd, mpsd = None, None
+        lib = LiberationState(degree=degree, classes=classes if has_classes else None,
+                              associations=stream.liberation.associations,
+                              texture=stream.liberation.texture)
+        out = Stream(
             name=f"{stream.name}_{name}",
             solids_tph=total,
             modal=modal,
             liberation=lib,
             p80_um=stream.p80_um,
-            psd_curve=stream.psd_curve,
+            psd_curve=psd,
             pct_solids_mass=stream.pct_solids_mass,
             assays=assays,
-            flot_bins=split_bins(take_conc),
+            flot_bins=split_bins(take_conc, mass_c),
             profile_name=stream.profile_name,
+            size_grid=stream.size_grid,
+            mineral_psd=mpsd,
         )
+        if has_classes and total > 1e-12:
+            from size_classes import p80_from_psd
+            out.p80_um = round(p80_from_psd(tx.stream_grid(out), psd), 1)
+        if has_classes:
+            tx.refresh_degree(out)
+        else:
+            for m in minerals:
+                out.liberation.degree[m] = float(classes[m][0])
+        return out
 
-    return (build(conc_mass, conc_name, comp_conc_g, True),
-            build(tail_mass, tail_name, comp_tail_g, False))
+    return (build(conc_c, conc_name, comp_conc_g, True),
+            build(tail_c, tail_name, comp_tail_g, False))
 
 
 if __name__ == "__main__":

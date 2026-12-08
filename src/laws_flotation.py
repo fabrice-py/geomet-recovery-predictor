@@ -12,11 +12,14 @@ viendront au 5b.
 """
 
 import math
+from functools import lru_cache
 
 import numpy as np
 
 from mineral_properties import MINERAL_PROPERTIES
-from liberation_physics import mixed_floatability, locked_partners
+from liberation_physics import (mixed_floatability, mixed_density, locked_partners,
+                                others_density)
+import texture as tx
 
 def kinetic_recovery(rmax, k, t):
     """
@@ -50,30 +53,70 @@ def floatable_overlap(rmax):
     return np.clip((_EDGES[1:] - thr) * N_FLOT_BINS, 0.0, 1.0)
 
 
+def bin_flotation(bins, population, t, entrainment=0.0, reverse=False,
+                  cell_model="batch", n_cells=1, n_cls=1):
+    """Recuperation au concentre par classe granulometrique et par etat de flottabilite.
+    population : liste de (poids, rmax, k) ; k peut etre un tableau par classe (effet de taille).
+    entrainment : scalaire ou tableau par classe. bins : (classes x etats) ou None (frais).
+    Retour : (recuperation par classe, recuperation par classe et par etat)."""
+    if bins is None:
+        bins = np.full((n_cls, N_FLOT_BINS), 1.0 / N_FLOT_BINS)
+    bins = np.asarray(bins, dtype=float)
+    if bins.ndim == 1:
+        bins = np.tile(bins, (n_cls, 1))
+    f = np.zeros((bins.shape[0], N_FLOT_BINS))
+    for w, rmax, k in population:
+        kf = np.atleast_1d(np.asarray(kinetic_factor(np.asarray(k, dtype=float), t, cell_model,
+                                                     n_cells), dtype=float))
+        f = f + w * kf[:, None] * floatable_overlap(rmax)[None, :]
+    e = np.atleast_1d(np.asarray(entrainment, dtype=float))[:, None]
+    if not reverse:
+        f = f + e * (1.0 - f)
+    rec_bins = (1.0 - f) if reverse else f
+    return (bins * rec_bins).sum(axis=1), rec_bins
+
+
+# --- Effet de la taille sur la flottation (Lot 3, B1) ---------------------------------------
+# Courbe en cloche classique : les fines (< ~10 um) collisionnent mal avec les bulles, les
+# grossieres se detachent (limite d'autant plus basse que la particule est dense). Valeurs
+# types, a caler sur essais par classe.
+FLOT_FINE_UM = 8.0           # taille de demi-efficacite cote fines
+FLOT_COARSE_REF_UM = 150.0   # limite grossiere pour une densite de reference ~4
+ENTRAINMENT_SIZE_UM = 40.0   # l'entrainement mecanique decroit avec la taille
+
+
+def coarse_limit(density):
+    return FLOT_COARSE_REF_UM * math.sqrt(3.0 / max(density - 1.0, 0.3))
+
+
+def size_factor(sizes, density):
+    """Facteur multiplicatif de k par classe, normalise a 1 a la taille optimale."""
+    sizes = np.asarray(sizes, dtype=float)
+    xc = coarse_limit(density)
+
+    return (sizes / (sizes + FLOT_FINE_UM) / (1.0 + (sizes / xc) ** 3)) / _size_factor_ref(round(xc, 6))
+
+
+@lru_cache(maxsize=256)
+def _size_factor_ref(xc):
+    x = np.geomspace(1.0, 5000.0, 400)
+    return float((x / (x + FLOT_FINE_UM) / (1.0 + (x / xc) ** 3)).max())
+
+
+def entrainment_by_size(entrainment, sizes):
+    sizes = np.asarray(sizes, dtype=float)
+    return np.minimum(0.3, entrainment * 2.0 * np.exp(-sizes / ENTRAINMENT_SIZE_UM))
+
+
 def kinetic_factor(k, t, cell_model="batch", n_cells=1):
     """Fraction de la part flottable recuperee en un temps t (Lot 2, B6) :
     - batch (essai de laboratoire, ecoulement piston) : 1 - exp(-k t) ;
     - continu (banc industriel de N cellules en melange parfait, temps total t, t/N par
-      cellule) : 1 - (1 + k t / N)^-N. A temps egal, un banc continu recupere MOINS qu'un essai
-      batch (distribution des temps de sejour) ; il tend vers le batch quand N grandit."""
+      cellule) : 1 - (1 + k t / N)^-N."""
     if cell_model == "continu":
         n = max(1, int(round(n_cells)))
         return 1.0 - (1.0 + k * t / n) ** (-n)
-    return 1.0 - math.exp(-k * t)
-
-
-def bin_flotation(bins, population, t, entrainment=0.0, reverse=False,
-                  cell_model="batch", n_cells=1):
-    """Recuperation au concentre par classe et totale, pour une population de particules.
-    population : liste de (poids, rmax, k), un terme par type de particule (libre, mixtes),
-    poids sommant a 1. Retour : (recuperation totale, recuperation par classe)."""
-    bins = uniform_bins() if bins is None else np.asarray(bins, dtype=float)
-    f = sum(w * floatable_overlap(rmax) * kinetic_factor(k, t, cell_model, n_cells)
-            for w, rmax, k in population)
-    if not reverse and entrainment > 0:
-        f = f + entrainment * (1.0 - f)
-    rec_bins = (1.0 - f) if reverse else f
-    return float(np.dot(bins, rec_bins)), rec_bins
+    return 1.0 - np.exp(-k * t)
 
 
 def rotor_bell_factor(rpm, rpm_opt=1200.0, width=350.0):
@@ -163,25 +206,35 @@ def flotation_kinetic_params(stream, unit, mineral_props=None):
                      for mm in stream.modal}
     associations = getattr(stream.liberation, "associations", None)
 
+    sizes = tx.stream_sizes(stream)
+
+    def dens(x):
+        if mineral_props is not None and x in mineral_props:
+            return float(mineral_props[x].get("density", 2.65))
+        return float(MINERAL_PROPERTIES.get(x, {}).get("density", 2.65))
+
     params = {}
     for m in stream.modal:
         f_pur = floatab_table[m]
-        lib = stream.liberation.degree.get(m, 1.0)
+        L = tx.class_liberation(stream, m)
         partners = locked_partners(m, associations, stream.modal,
                                    lambda x: floatab_table.get(x, 0.05))
+        partners_rho = locked_partners(m, associations, stream.modal, dens,
+                                       mean_func=others_density)
         if not partners:
-            lib = 1.0
+            L = np.ones(len(sizes))
 
-        def term(floatab):
+        def term(floatab, rho):
             rmax, k = _rmax_k(floatab, dose_factor, bell, rmax_bonus, k_solids)
             # Depression de la pyrite en milieu alcalin (flottation directe uniquement).
             if m == "pyrite_co" and not reverse:
                 rmax *= ph_pyrite_factor(ph)
-            return rmax, k
-        free = [(1.0,) + term(f_pur)]
-        locked = [(fr,) + term(mixed_floatability(f_pur, f_b)) for fr, f_b in partners]
-        params[m] = (lib, free, locked)
-    return params, entrainment, reverse
+            return rmax, k * size_factor(sizes, rho)
+        free = [(1.0,) + term(f_pur, dens(m))]
+        locked = [(fr,) + term(mixed_floatability(f_pur, f_b), mixed_density(dens(m), rb))
+                  for (fr, f_b), (_, rb) in zip(partners, partners_rho)]
+        params[m] = (L, free, locked)
+    return params, entrainment_by_size(entrainment, sizes), reverse
 
 
 def flotation_recovery(stream, unit, mineral_props=None, t=None, detailed=False):
@@ -201,24 +254,24 @@ def flotation_recovery(stream, unit, mineral_props=None, t=None, detailed=False)
     cell_model, n_cells = s.get("cell_model", "batch"), s.get("n_cells", 1)
     params, entrainment, reverse = flotation_kinetic_params(stream, unit, mineral_props)
     bins_state = stream.flot_bins or {}
+    nc = tx.n_classes(stream)
     recovery, free_recovery, bin_rec = {}, {}, {}
-    for m, (lib, free, locked) in params.items():
-        # Chaque population (libre / mixte) a son propre etat de flottabilite, car elles ne
-        # flottent pas au meme rythme : ainsi le rejet s'appauvrit davantage en particules libres.
+    for m, (L, free, locked) in params.items():
+        # Chaque population (libre / mixte) a son propre etat de flottabilite PAR CLASSE.
         r_free, b_free = bin_flotation(bins_state.get(m), free, t, entrainment, reverse,
-                                       cell_model, n_cells)
+                                       cell_model, n_cells, nc)
         bin_rec[m] = b_free
-        if locked and lib < 1.0:
+        if locked and np.any(L < 1.0):
             r_lock, b_lock = bin_flotation(bins_state.get(m + LOCKED_SUFFIX), locked, t,
-                                           entrainment, reverse, cell_model, n_cells)
+                                           entrainment, reverse, cell_model, n_cells, nc)
             bin_rec[m + LOCKED_SUFFIX] = b_lock
         else:
             r_lock = r_free
-        recovery[m] = lib * r_free + (1.0 - lib) * r_lock
+        recovery[m] = L * r_free + (1.0 - L) * r_lock
         free_recovery[m] = r_free
     if detailed:
         return recovery, bin_rec, free_recovery
-    return recovery
+    return {m: tx.overall(stream, m, r) for m, r in recovery.items()}
 
 
 def gold_flotation_recovery(stream, mineral_recovery, unit, t=None, detailed=False):
@@ -239,7 +292,7 @@ def gold_flotation_recovery(stream, mineral_recovery, unit, t=None, detailed=Fal
     hosts = ["arsenopyrite", "pyrite_co"]
     host_mass = {h: stream.modal.get(h, 0.0) for h in hosts}
     total_host = sum(host_mass.values())
-    host_recovery = (sum(mineral_recovery.get(h, 0.0) * host_mass[h] for h in hosts)
+    host_recovery = (sum(tx.overall(stream, h, mineral_recovery.get(h, 0.0)) * host_mass[h] for h in hosts)
                      / total_host) if total_host > 1e-9 else 0.0
 
     # 2) Or libre : flottabilite propre (0.85, a calibrer), meme cinetique que les mineraux.
@@ -251,10 +304,13 @@ def gold_flotation_recovery(stream, mineral_recovery, unit, t=None, detailed=Fal
     rmax_bonus = 0.10 * (1.0 - math.exp(-s["frother_gpt"] / 25.0))
     k_solids, _ = solids_effect_flotation(s.get("pct_solids", 32.0))
     rmax_nat, k_nat = _rmax_k(0.85, dose_factor, bell, rmax_bonus, k_solids)
+    # Grains d'or libre : effet de taille evalue a leur taille typique (Lot 3).
+    k_nat = k_nat * size_factor([tx.gold_particle_size(stream)], 19.3)
     bins = (stream.flot_bins or {}).get(FREE_GOLD_KEY)
     free_rec, free_bins = bin_flotation(bins, [(1.0, rmax_nat, k_nat)], t,
                                         cell_model=s.get("cell_model", "batch"),
-                                        n_cells=s.get("n_cells", 1))
+                                        n_cells=s.get("n_cells", 1), n_cls=1)
+    free_rec = float(free_rec[0])
 
     rates = {"sulfide": host_recovery, "native": free_rec, "gangue": free_rec}
     return (rates, {FREE_GOLD_KEY: free_bins}) if detailed else rates

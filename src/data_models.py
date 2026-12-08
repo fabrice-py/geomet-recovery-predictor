@@ -23,12 +23,16 @@ class LiberationState:
         de libération par minéral. Laissé à None pour l'instant.
     """
     degree: dict                              # {mineral: float entre 0 et 1}
-    classes: Optional[dict] = None            # hook Option B (distribution de liberation, futur)
+    classes: Optional[dict] = None            # Lot 3 : {mineral: np.ndarray} liberation PAR CLASSE
+                                              # granulometrique (meme ordre que la PSD).
     associations: Optional[dict] = None       # {mineral: {mineral_associe: fraction}}, car la
                                               # fraction NON liberee d'un mineral est accolee a
                                               # des mineraux specifiques (donnee MEB) : ainsi on
                                               # pourra calculer une propriete effective realiste.
                                               # None = pas de donnee -> fallback comportement actuel.
+    texture: Optional[dict] = None            # Lot 3 : {mineral: taille de liberation x50 (um)},
+                                              # propriete de la TEXTURE du minerai (invariante au
+                                              # broyage) : L(x) = 1 / (1 + (x/x50)^beta).
 
     def mean_liberation(self) -> float:
         """Libération moyenne (utile pour un résumé rapide)."""
@@ -62,6 +66,12 @@ class Stream:
     # cellule ne doit pas re-flotter ce qu'une cellule identique precedente a deja refuse.
     flot_bins: Optional[dict] = None
     profile_name: Optional[str] = None        # profil d'origine (deportement de l'or)
+
+    # --- granulometrie par mineral (Lot 3) ---
+    size_grid: Optional[list] = None          # bornes de tamis de la PSD (um, decroissantes)
+    mineral_psd: Optional[dict] = None        # {mineral: np.ndarray} distribution granulometrique
+                                              # PROPRE a chaque mineral (somme 1). None = tous
+                                              # les mineraux suivent psd_curve (alimentation).
 
     # --- champs derives (calcules plus tard, pas saisis) ---
     assays: dict = field(default_factory=dict)   # {element: %} reconstruit par stoechio
