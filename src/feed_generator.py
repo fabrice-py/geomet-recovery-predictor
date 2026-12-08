@@ -18,11 +18,25 @@ from data_models import Stream, LiberationState
 from mineralogy import ORE_PROFILES, assays_from_modal
 from size_classes import DEFAULT_GRID_UM, make_psd_rosin_rammler, p80_from_psd
 import gold as au
+import texture as tx
+from mineral_properties import MINERAL_PROPERTIES, DEFAULT_GRAIN_UM
 
 # Bornes de l'echelle de finesse : P80 = P80_FINE_UM -> finesse 1 ; P80 = borne max de la grille
 # -> finesse 0. Une SEULE loi pour le generateur, apply_p80, le rebroyage et les mineraux custom,
 # car des echelles differentes donnaient des liberations differentes pour un meme P80.
 P80_FINE_UM = 45.0
+
+
+def _density(m, mineral_props=None):
+    if mineral_props and m in mineral_props:
+        return float(mineral_props[m].get("density", 2.65))
+    return float(MINERAL_PROPERTIES.get(m, {}).get("density", 2.65))
+
+
+def _grain(m, mineral_props=None):
+    if mineral_props and m in mineral_props and mineral_props[m].get("grain_um"):
+        return float(mineral_props[m]["grain_um"])
+    return float(MINERAL_PROPERTIES.get(m, {}).get("grain_um", DEFAULT_GRAIN_UM))
 
 
 def fineness_from_p80(p80, grid=None):
@@ -91,12 +105,10 @@ def generate_feed(profile_name="polymetallic_refractory_au", n_samples=500, seed
             assays = {el: round(max(0.0, v * (1 + rng.normal(0, assay_noise_pct / 100))), 3)
                       for el, v in assays.items()}
             
-        # Attribution d'un degré de libération par minéral, car la libération pilotera
-        # la récupération : ainsi on la fait croître avec la finesse, avec un léger
-        # bruit propre à chaque minéral pour rester réaliste.
-        degree = {m: float(np.clip(0.55 + 0.35 * fineness[i] + rng.normal(0, 0.05), 0, 1))
-                  for m in minerals}
-        liberation = LiberationState(degree={m: round(v, 3) for m, v in degree.items()})
+        # Texture (Lot 3) : taille de liberation par mineral (taille de grain type x effet de
+        # l'abondance), avec une variabilite lognormale de 10 % propre a chaque echantillon.
+        texture = tx.build_texture(modal, _density, _grain, noise=0.10, rng=rng)
+        liberation = LiberationState(degree={m: 1.0 for m in minerals}, texture=texture)
 
         # PSD initiale construite par Rosin-Rammler a partir du P80 tire, car la PSD est
         # desormais la verite granulometrique : ainsi le P80 stocke est DERIVE de la PSD
@@ -112,7 +124,9 @@ def generate_feed(profile_name="polymetallic_refractory_au", n_samples=500, seed
             psd_curve=psd_i,
             pct_solids_mass=round(float(pct_solids[i]), 1),
             assays=assays,
+            size_grid=list(grid),
         )
+        tx.apply_texture(stream)   # liberation par classe + degre moyen
 # On memorise le profil dans le flux, car recalculer la liberation/l'or selon un
         # nouveau P80 (via apply_p80) exige de connaitre les hotes de l'or et les fractions :
         # ainsi le flux devient autonome.
@@ -170,27 +184,37 @@ def streams_to_dataframe(streams):
         rows.append(row)
     return pd.DataFrame(rows)
 
-def apply_p80(stream, p80, grid=None):
+def apply_p80(stream, p80, grid=None, psd=None, mineral_props=None):
     """
-    Definit la finesse d'une ALIMENTATION : reconstruit la PSD (Rosin-Rammler) pour le P80
-    vise, recalcule la liberation (loi commune) et, pour un profil aurifere, le deportement de
-    l'or selon le profil. Les associations MEB sont conservees. Modifie le flux en place.
-    Pour un flux deja en circuit (rebroyage), utiliser regrind_update (conserve l'etat reel).
+    Definit la finesse d'une ALIMENTATION : PSD (Rosin-Rammler pour le P80 vise, ou PSD
+    imposee `psd`), liberation PAR CLASSE deduite de la texture (construite depuis la
+    mineralogie et les tailles de grain si absente), et, pour un profil aurifere, deportement
+    de l'or selon le profil. Associations MEB et texture conservees. Modifie le flux en place.
+    Pour un flux deja en circuit (rebroyage), le broyeur utilise texture.regrind_classes.
     """
     if grid is None:
         grid = DEFAULT_GRID_UM
     grid_max = max(grid)
-    p80 = float(np.clip(p80, 10, grid_max))
-    stream.psd_curve = make_psd_rosin_rammler(grid, p80, m=1.0)
+    if psd is not None:
+        stream.psd_curve = [float(v) for v in psd]
+    else:
+        p80 = float(np.clip(p80, 10, grid_max))
+        stream.psd_curve = make_psd_rosin_rammler(grid, p80, m=1.0)
+    stream.size_grid = list(grid)
+    stream.mineral_psd = None          # alimentation : tous les mineraux suivent la PSD
     p80_eff = p80_from_psd(grid, stream.psd_curve)
     fineness = fineness_from_p80(p80_eff, grid)
     stream.p80_um = round(p80_eff, 1)
 
-    # Liberation deterministe (reglage reproductible), associations MEB conservees.
-    lib = round(liberation_law(p80_eff, grid), 3)
-    stream.liberation = LiberationState(degree={m: lib for m in stream.modal},
-                                        classes=stream.liberation.classes,
-                                        associations=stream.liberation.associations)
+    texture = stream.liberation.texture
+    if not texture or any(m not in texture for m in stream.modal):
+        texture = tx.build_texture(stream.modal, lambda m: _density(m, mineral_props),
+                                   lambda m: _grain(m, mineral_props))
+    stream.liberation = LiberationState(degree={m: 1.0 for m in stream.modal},
+                                        associations=stream.liberation.associations,
+                                        texture=dict(texture))
+    tx.apply_texture(stream)
+    stream.flot_bins = None
 
     profile_name = getattr(stream, "profile_name", None)
     if profile_name is None or profile_name not in ORE_PROFILES:
@@ -220,7 +244,7 @@ def apply_p80(stream, p80, grid=None):
     return stream
 
 
-def regrind_update(stream, p80_old, p80_new, grid=None):
+def regrind_update(stream, p80_old, p80_new, grid=None, liberation=True):
     """
     Met a jour liberation et or d'un flux DEJA en circuit apres broyage (la PSD a deja ete
     calculee par le broyeur), car il faut partir de l'etat REEL du flux et non du profil :
@@ -232,6 +256,11 @@ def regrind_update(stream, p80_old, p80_new, grid=None):
     """
     if grid is None:
         grid = DEFAULT_GRID_UM
+    if not liberation:   # liberation deja traitee par classe (texture) : seul l'or est mis a jour
+        if au.has_gold(stream.assays):
+            au.write(stream.assays, au.regrind(au.components(stream.assays),
+                                               fineness_from_p80(p80_new, grid)))
+        return stream
     law_old = liberation_law(p80_old, grid)
     law_new = liberation_law(p80_new, grid)
     ratio = (1.0 - law_new) / (1.0 - law_old) if law_old < 1.0 else 1.0

@@ -161,3 +161,24 @@ coherent, coupled, end-to-end structure — not in plant-accurate predictions.
   - concentrate and underflow take a typical % solids, tailings and overflow the rest;
   - water additions are accounted for, and the water balance closes.
 - **P80**: log-size interpolation.
+
+**Lot 3: size-class computation (option B delivered).**
+- Each stream carries a size distribution per mineral (`mineral_psd`) and a liberation per
+  class (`liberation.classes`). The scalar degree is their mass-weighted mean.
+- **Texture** (`texture.py`): L(x) = 1 / (1 + (x/x50)^1.5), with x50 = typical grain size ×
+  (1 + 4·volume fraction). It is an ore property, invariant to grinding. An SEM measurement
+  calibrates x50. Grain sizes are typical values to be calibrated on MLA/QEMSCAN.
+- **Size-dependent recovery**:
+  - gravity: unit-specific losses of fines and coarse particles;
+  - magnetic: loss of fines;
+  - flotation: bell-shaped k (coarse limit depending on density), entrainment of fines.
+- **Cyclone**: a d50 for each particle type (density effect, Plitt), Rf bypass linked to the
+  water split, product mineralogy recomputed. Dense minerals and gold build up in the
+  circulating load.
+- **Mill**: the population balance is applied to each mineral, with a continuous number of
+  steps.
+- **Solver**: bounded Wegstein acceleration on all extensive quantities of the recycle streams.
+- **Known limits**:
+  - gold has no size dimension (free grains of typical size 40 µm);
+  - Bond mode gives the same PSD to every mineral;
+  - the cyclone d50 scale constant still needs validation against measurements.

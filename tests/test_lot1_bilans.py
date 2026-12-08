@@ -71,16 +71,20 @@ def test_serie_conserve_or_et_elements():
 
 
 def test_or_natif_recupere_en_gravite_en_aval():
-    """Une table placee apres un premier etage doit encore voir l'or natif qui lui arrive."""
+    """Une table placee apres un premier etage doit encore voir l'or natif qui lui arrive, et
+    le recuperer au meme taux qu'une table placee en tete (memes grains d'or)."""
     f = feed_au()
+    table = SeparationUnit("shaking_table", {"deck_slope_deg": 3.0})
     stages = [("flot", SeparationUnit("flotation", dict(FLOT, collector_gpt=20, residence_min=2))),
-              ("table", SeparationUnit("shaking_table", {"deck_slope_deg": 3.0}))]
+              ("table", table)]
     r = run_series(f, stages)
     table_feed = r["stage_feeds"]["table"]
     native_in = table_feed.assays["Au_native_gt"] * table_feed.solids_tph
     native_conc = r["concentrates"]["table"].assays["Au_native_gt"] * r["concentrates"]["table"].solids_tph
+    c1, _ = apply_unit(f, table)
+    rate_head = c1.assays["Au_native_gt"] * c1.solids_tph / (f.assays["Au_native_gt"] * f.solids_tph)
     assert native_in > 0
-    assert native_conc / native_in > 0.9
+    assert native_conc / native_in == pytest.approx(rate_head, rel=0.05)
 
 
 def test_merge_conserve_or_et_etat():
@@ -101,16 +105,21 @@ def test_merge_conserve_or_et_etat():
 # ---------------------------------------------------------------- A1 / A5 : liberation
 
 def test_liberation_coherente_partout():
-    """Generateur (sans bruit), apply_p80 et liberation_from_p80 suivent la meme loi."""
+    """Lot 3 : le degre scalaire est la moyenne massique de la liberation par classe, la
+    liberation decroit avec la taille de la classe, et la liberation moyenne avec le P80."""
+    import numpy as np
+    import texture as tx
+    f = feed_au()
+    means = []
     for p80 in (60, 150, 300, 1000):
-        f = generate_feed("iron_flotation", 1, seed=1)[0]
         apply_p80(f, p80)
-        for lib in f.liberation.degree.values():
-            assert lib == pytest.approx(liberation_from_p80(f.p80_um), abs=1e-3)
-    gen = generate_feed("iron_flotation", 400, seed=3)
-    mean_gap = sum(sum(s.liberation.degree.values()) / len(s.liberation.degree)
-                   - liberation_law(s.p80_um) for s in gen) / len(gen)
-    assert abs(mean_gap) < 0.01
+        for m in f.modal:
+            L = tx.class_liberation(f, m)
+            assert np.all(np.diff(L) >= -1e-12)          # classes rangees du grossier au fin
+            w = tx.mineral_psd(f, m)
+            assert f.liberation.degree[m] == pytest.approx(float(np.dot(w, L) / w.sum()))
+        means.append(f.liberation.degree["chalcopyrite"])
+    assert means == sorted(means, reverse=True)
 
 
 def test_broyage_conserve_associations_et_libere():

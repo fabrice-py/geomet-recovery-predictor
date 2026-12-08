@@ -1159,15 +1159,32 @@ def apply_meb_liberation(feed):
     de separation via la physique des particules mixtes."""
     meb = st.session_state.get("meb_liberation")
     if meb:
+        # Lot 3 : la mesure CALE la taille de liberation du mineral (texture) ; la forme de la
+        # loi par classe granulometrique est conservee, sa moyenne egale la mesure.
+        from texture import calibrate_mineral
         for mineral, degre in meb.items():
             if mineral in feed.liberation.degree:
-                feed.liberation.degree[mineral] = float(degre)
+                calibrate_mineral(feed, mineral, float(degre))
     # Associations : posees sur le feed pour que gravite/magnetique/flottation les exploitent.
     assoc = st.session_state.get("meb_associations")
     if assoc:
         feed.liberation.associations = assoc
     return feed
     
+def _appliquer_finesse(feed, mineral_props=None):
+    """PSD (P80 du curseur ou PSD manuelle) et texture/liberation par classe (Lot 3), pour que
+    les minerais 'base' et 'personnalise' aient une granulometrie comme les profils."""
+    from size_classes import p80_from_psd
+    grid = st.session_state["grid"]
+    if st.session_state.get("psd_manual_active") and st.session_state.get("psd_manual_curve"):
+        psd_manual = list(st.session_state["psd_manual_curve"])
+        apply_p80(feed, p80_from_psd(grid, psd_manual), grid=grid, psd=psd_manual,
+                  mineral_props=mineral_props)
+    else:
+        apply_p80(feed, p80, grid=grid, mineral_props=mineral_props)
+    return feed
+
+
 def build_feed():
     prop_lookup = None
     assay_func = None
@@ -1176,14 +1193,13 @@ def build_feed():
         if st.session_state.get("psd_manual_active") and st.session_state.get("psd_manual_curve"):
             # PSD imposee par l'utilisateur : on l'applique, on en derive le P80, puis on
             # recalcule liberation et or sur ce P80 effectif (coherence PSD -> P80 -> modele).
-            feed.psd_curve = list(st.session_state["psd_manual_curve"])
             from size_classes import p80_from_psd
-            p80_eff = p80_from_psd(st.session_state["grid"], feed.psd_curve)
-            apply_p80(feed, p80_eff, grid=st.session_state["grid"])
-            feed.psd_curve = list(st.session_state["psd_manual_curve"])  # apply_p80 la reconstruit, on re-impose la saisie
+            psd_manual = list(st.session_state["psd_manual_curve"])
+            p80_eff = p80_from_psd(st.session_state["grid"], psd_manual)
+            apply_p80(feed, p80_eff, grid=st.session_state["grid"], psd=psd_manual)
         else:
             # Recalcule liberation ET distribution de l'or selon le P80 du curseur.
-           apply_p80(feed, p80)
+           apply_p80(feed, p80, grid=st.session_state["grid"])
         apply_meb_liberation(feed)
         feed.pct_solids_mass = feed_pct_solids
         return feed, prop_lookup, assay_func
@@ -1197,6 +1213,7 @@ def build_feed():
         lib = LiberationState(degree={m: liberation_from_p80(p80, st.session_state["grid"]) for m in modal})
         feed = Stream(name="minerai_base", solids_tph=feed_tph, modal=modal,
                       liberation=lib, p80_um=p80, assays=assays)
+        _appliquer_finesse(feed)
         apply_meb_liberation(feed)
         feed.pct_solids_mass = feed_pct_solids
         return feed, prop_lookup, assay_func
@@ -1235,6 +1252,7 @@ def build_feed():
     lib = LiberationState(degree={m: liberation_from_p80(p80, st.session_state["grid"]) for m in modal})
     feed = Stream(name="minerai_custom", solids_tph=feed_tph, modal=modal,
                   liberation=lib, p80_um=p80, assays=assays)
+    _appliquer_finesse(feed, prop_lookup)
     feed.pct_solids_mass = feed_pct_solids
     return feed, prop_lookup, caf
 def afficher_bloc_rapport(lang):
@@ -1750,7 +1768,9 @@ if st.session_state.get("has_result"):
             over, under = classify_stream(
                 feed, diameter_cm=settings.get("diameter_cm", 15.0),
                 pressure_kpa=settings.get("pressure_kpa", 100.0), grid=grid_s,
-                apply_p80_func=apply_p80, pct_solids=settings.get("pct_solids", 50.0))
+                apply_p80_func=apply_p80, pct_solids=settings.get("pct_solids", 50.0),
+                underflow_pct_solids=settings.get("underflow_pct_solids", 70.0),
+                prop_lookup=prop_lookup, assay_func=assay_func)
             st.subheader(t("performance", lang, el=element))
             st.write(t("cyclone_result", lang,
                        m_over=round(over.solids_tph, 1), p_over=round(over.p80_um, 1),

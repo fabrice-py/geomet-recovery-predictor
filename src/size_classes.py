@@ -7,6 +7,8 @@ La grille est une liste de bornes de tamis DECROISSANTES (um). n bornes -> n cla
 la classe 0 est "au-dessus de la 1re borne" (refus), les suivantes sont des intervalles
 [borne_i+1, borne_i], la derniere est "sous la derniere borne" (passant fin).
 """
+from functools import lru_cache
+
 import numpy as np
 
 # Grille par defaut (serie de tamis en um, decroissante), car il faut un point de depart :
@@ -26,6 +28,16 @@ def class_labels(grid):
 
 
 def class_representative_sizes(grid):
+    """Tailles representatives (voir _class_representative_sizes), avec cache."""
+    return list(_class_sizes_cached(tuple(float(g) for g in grid)))
+
+
+@lru_cache(maxsize=64)
+def _class_sizes_cached(grid):
+    return tuple(_class_representative_sizes(list(grid)))
+
+
+def _class_representative_sizes(grid):
     """Taille representative de chaque classe (um), car les lois (partage cyclone, P80) ont
     besoin d'une taille par classe : ainsi on prend la moyenne geometrique des bornes, et
     des tailles extrapolees pour la classe grossiere et la classe fine (ouvertes)."""

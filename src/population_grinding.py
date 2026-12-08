@@ -312,27 +312,55 @@ def calibrate_steps_for_bond(psd, sizes, grid, p80_bond, reference_distribution=
     return steps
 
 
+def calibrate_steps_fractional(psd, sizes, grid, p80_bond, reference_distribution=None,
+                               delta=0.05, max_steps=2000, params=None):
+    """Nombre de pas CONTINU pour qu'une charge de reference atteigne le P80 de Bond, car un
+    nombre entier fait sauter le resultat d'un pas quand l'alimentation varie a peine (ce qui
+    empeche les boucles fermees de converger) : on interpole en log(P80) entre les deux pas qui
+    encadrent la cible."""
+    import math
+    from size_classes import p80_from_psd
+    if reference_distribution is None:
+        reference_distribution = DEFAULT_BALL_DISTRIBUTION
+    M = _step_operator(sizes, reference_distribution, delta, params)
+    current = np.asarray(psd, dtype=float)
+    p_prev = p80_from_psd(grid, current)
+    if p80_bond >= p_prev:
+        return 0.0
+    for k in range(1, max_steps + 1):
+        current = M @ current
+        p_cur = p80_from_psd(grid, current)
+        if p_cur <= p80_bond:
+            span = math.log(p_prev) - math.log(p_cur)
+            frac = (math.log(p_prev) - math.log(p80_bond)) / span if span > 1e-12 else 1.0
+            return k - 1 + frac
+        p_prev = p_cur
+    return float(max_steps)
+
+
+def apply_steps(M, vec, n):
+    """Applique n pas (n reel) : M^floor(n), puis interpolation lineaire vers le pas suivant."""
+    k = int(np.floor(n))
+    f = n - k
+    v = np.linalg.matrix_power(M, k) @ np.asarray(vec, dtype=float) if k > 0 else np.asarray(vec, dtype=float)
+    if f > 0:
+        v = (1.0 - f) * v + f * (M @ v)
+    return v
+
+
 def grind_psd_energy_based(psd, sizes, grid, distribution, p80_bond,
                            reference_distribution=None, delta=0.05, params=None):
     """Broie une PSD en appliquant l'ENERGIE de Bond (traduite en nombre de pas cale sur une
     charge de reference), car la charge REELLE module alors l'efficacite : ainsi une charge bien
     adaptee atteint un P80 plus fin que Bond, une charge mal adaptee un P80 plus grossier.
-    Bond fixe l'energie de reference ; la distribution de boulets module le resultat.
-    Retour : (psd_broyee, p80_atteint, n_steps)."""
+    Le nombre de pas est continu (calibrate_steps_fractional), module par la vitesse relative
+    de broyage du materiau. Retour : (psd_broyee, p80_atteint, n_pas_effectif)."""
     from size_classes import p80_from_psd
-    # 1) Calibrer le nombre de pas sur une charge de reference (= l'energie de Bond).
-    n_steps = calibrate_steps_for_bond(psd, sizes, grid, p80_bond, reference_distribution, delta,
-                                       params=params)
-    # 2) Moduler par la vitesse de broyage du materiau, car a energie de Bond egale un materiau
-    # tendre (marbre) se reduit davantage qu'un materiau dur (quartz) : ainsi vitesse_rel etire
-    # ou reduit le nombre de pas effectifs. Reference quartz = 1.0. La vitesse est portee par la
-    # variable de module MATERIAL_VITESSE_REL, posee par apply_material_preset.
-    n_effectif = max(1, int(round(n_steps * _p(params)["vitesse_rel"])))
-    # 3) Appliquer avec la charge REELLE.
-    current = list(psd)
-    for _ in range(n_effectif):
-        current = grinding_step(current, sizes, distribution, delta, params)
-    return current, round(p80_from_psd(grid, current), 1), n_effectif
+    n_steps = calibrate_steps_fractional(psd, sizes, grid, p80_bond, reference_distribution,
+                                         delta, params=params)
+    n_effectif = n_steps * _p(params)["vitesse_rel"]
+    out = apply_steps(_step_operator(sizes, distribution, delta, params), psd, n_effectif)
+    return out.tolist(), round(p80_from_psd(grid, out), 1), n_effectif
 
 # --- Piste B (option 1) : forme des fragments dependante des boulets qui cassent chaque classe ---
 

@@ -364,3 +364,25 @@ Environnement conda isolé : `geomet-recovery`.
   - concentré et sousverse prennent un % solides type, le rejet et la surverse le reste ;
   - les ajouts d'eau sont comptabilisés, et le bilan eau boucle.
 - **P80** : interpolation en log de la taille.
+
+**Lot 3 : calcul par classe granulométrique (option B réalisée).**
+- Chaque flux porte la granulométrie propre à chaque minéral (`mineral_psd`) et une libération
+  par classe (`liberation.classes`). Le degré scalaire en est la moyenne massique.
+- **Texture** (`texture.py`) : L(x) = 1 / (1 + (x/x50)^1,5), avec x50 = taille de grain type ×
+  (1 + 4·fraction volumique). C'est une propriété du minerai, invariante au broyage. Une mesure
+  MEB cale x50. Les tailles de grain sont des valeurs types à caler sur MLA/QEMSCAN.
+- **Récupération dépendant de la taille** :
+  - gravité : pertes des fines et des grossiers propres à chaque appareil ;
+  - magnétique : pertes des fines ;
+  - flottation : k en cloche (limite grossière fonction de la densité), entraînement des fines.
+- **Cyclone** : d50 propre à chaque type de particule (effet de densité, Plitt), court-circuit
+  Rf lié à la répartition de l'eau, minéralogie des produits recalculée. Les minéraux denses
+  et l'or s'accumulent dans la charge circulante.
+- **Broyeur** : le bilan de population est appliqué à chaque minéral, avec un nombre de pas
+  continu.
+- **Solveur** : accélération de Wegstein bornée sur toutes les grandeurs extensives des flux de
+  retour.
+- **Limites connues** :
+  - l'or n'a pas de dimension granulométrique (grains libres de taille type 40 µm) ;
+  - le mode Bond donne la même PSD à tous les minéraux ;
+  - la constante d'échelle du d50 du cyclone reste à valider sur mesures.

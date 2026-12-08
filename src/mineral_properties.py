@@ -14,16 +14,22 @@ elles dépendent en réalité des réglages machine que le moteur de séparation
 #   density        : g/cm3 (= t/m3), utilisee des la Seance 2 pour le bilan-eau.
 #   magnetic       : categorie -> LIMS capte le ferromagnetique, WHIMS le paramagnetique.
 #   floatability   : indice natif 0-1 de reponse aux collecteurs sulfures (indicatif).
+#   grain_um       : taille de grain TYPIQUE du mineral dans le minerai (um), pilote la liberation
+#                    par classe de taille (Lot 3). Valeurs indicatives de la litterature (a caler
+#                    sur MLA/QEMSCAN) : itabirites (hematite 100-200 um, quartz 200-400 um),
+#                    sulfures de gisements polymetalliques (chalcopyrite 30-100, sphalerite
+#                    50-120, galene 40-100, pyrite 50-200, arsenopyrite 20-80 um), gangue
+#                    silicatee grossiere (300-1000 um).
 MINERAL_PROPERTIES = {
-    "hematite":        {"density": 5.26, "magnetic": "paramagnetique",       "floatability": 0.20},
-    "magnetite":       {"density": 5.18, "magnetic": "ferromagnetique",      "floatability": 0.15},
-    "quartz":          {"density": 2.65, "magnetic": "diamagnetique",        "floatability": 0.10},
-    "chalcopyrite":    {"density": 4.20, "magnetic": "paramagnetique_faible","floatability": 0.90},
-    "sphalerite":      {"density": 4.00, "magnetic": "diamagnetique",        "floatability": 0.50},
-    "pyrite_co":       {"density": 5.00, "magnetic": "paramagnetique_faible","floatability": 0.60},
-    "arsenopyrite":    {"density": 6.00, "magnetic": "paramagnetique",       "floatability": 0.60},
-    "gangue_silicate": {"density": 2.65, "magnetic": "diamagnetique",        "floatability": 0.10},
-    "galena":          {"density": 7.50, "magnetic": "diamagnetique",        "floatability": 0.85},
+    "hematite":        {"density": 5.26, "magnetic": "paramagnetique",       "floatability": 0.20, "grain_um": 150},
+    "magnetite":       {"density": 5.18, "magnetic": "ferromagnetique",      "floatability": 0.15, "grain_um": 100},
+    "quartz":          {"density": 2.65, "magnetic": "diamagnetique",        "floatability": 0.10, "grain_um": 300},
+    "chalcopyrite":    {"density": 4.20, "magnetic": "paramagnetique_faible","floatability": 0.90, "grain_um": 60},
+    "sphalerite":      {"density": 4.00, "magnetic": "diamagnetique",        "floatability": 0.50, "grain_um": 80},
+    "pyrite_co":       {"density": 5.00, "magnetic": "paramagnetique_faible","floatability": 0.60, "grain_um": 100},
+    "arsenopyrite":    {"density": 6.00, "magnetic": "paramagnetique",       "floatability": 0.60, "grain_um": 50},
+    "gangue_silicate": {"density": 2.65, "magnetic": "diamagnetique",        "floatability": 0.10, "grain_um": 500},
+    "galena":          {"density": 7.50, "magnetic": "diamagnetique",        "floatability": 0.85, "grain_um": 70},
 }
 
 
@@ -33,6 +39,14 @@ def get_densities() -> dict:
     qu'attend la méthode close_pulp du Stream : ainsi le bilan-eau puise directement ici.
     """
     return {m: props["density"] for m, props in MINERAL_PROPERTIES.items()}
+
+
+DEFAULT_GRAIN_UM = 100.0   # mineral personnalise sans taille de grain connue
+
+
+def get_grain_sizes() -> dict:
+    """Tailles de grain typiques {mineral: um} (Lot 3)."""
+    return {m: props.get("grain_um", DEFAULT_GRAIN_UM) for m, props in MINERAL_PROPERTIES.items()}
 
 
 def get_property(mineral: str, prop: str):

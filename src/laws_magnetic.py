@@ -11,6 +11,10 @@ vise les bons sens de variation et non une précision calibrée.
 
 import math
 
+import numpy as np
+
+import texture as tx
+
 from mineral_properties import MINERAL_PROPERTIES
 from liberation_physics import mixed_susceptibility, locked_partners, population_recovery
 
@@ -69,15 +73,17 @@ def magnetic_recovery(stream, threshold, sharpness, mineral_props=None,
     # ou a defaut avec le reste du minerai ; on pondere les CAPTURES, pas les susceptibilites.
     associations = getattr(stream.liberation, "associations", None)
     recovery, free = {}, {}
+    eta = magnetic_size_efficiency(tx.stream_sizes(stream), mode)
     for m in stream.modal:
         chi = susceptibilities[m]
-        lib = stream.liberation.degree.get(m, 0.85)
+        L = tx.class_liberation(stream, m)
         partners = locked_partners(m, associations, stream.modal,
                                    lambda x: susceptibilities.get(x, 0.0))
-        free[m] = magnetic_capture(chi, threshold, sharpness)
-        recovery[m] = population_recovery(
-            lib, free[m], partners,
-            lambda chi_b: magnetic_capture(mixed_susceptibility(chi, chi_b), threshold, sharpness))
+        p_free = magnetic_capture(chi, threshold, sharpness)
+        p_lock = (sum(f * magnetic_capture(mixed_susceptibility(chi, cb), threshold, sharpness)
+                      for f, cb in partners) if partners else p_free)
+        free[m] = eta * p_free
+        recovery[m] = eta * (L * p_free + (1.0 - L) * p_lock)
 
     # Entrainement mecanique (% solides eleve, voie humide) : une pulpe dense emporte la gangue
     # non magnetique dans le concentre, car elle n'est pas assez dispersee : ainsi on ajoute une
@@ -88,7 +94,20 @@ def magnetic_recovery(stream, threshold, sharpness, mineral_props=None,
             recovery[m] = recovery[m] + entrainment * (1.0 - recovery[m])
             free[m] = free[m] + entrainment * (1.0 - free[m])
 
-    return (recovery, free) if detailed else recovery
+    if detailed:
+        return recovery, free
+    return {m: tx.overall(stream, m, r) for m, r in recovery.items()}
+
+
+# Taille sous laquelle les fines echappent a la capture (um) : la force magnetique (volume)
+# decroit plus vite que la trainee hydraulique (surface). Valeurs types, a caler.
+MAGNETIC_FINE_LIMIT_UM = {"LIMS_wet": 20.0, "LIMS_dry": 40.0, "WHIMS_wet": 8.0, "WHIMS_dry": 30.0}
+
+
+def magnetic_size_efficiency(sizes, mode):
+    lo = MAGNETIC_FINE_LIMIT_UM.get(mode, 15.0)
+    sizes = np.asarray(sizes, dtype=float)
+    return 1.0 / (1.0 + (lo / sizes) ** 2)
 
 
 def magnetic_cutpoint(unit):

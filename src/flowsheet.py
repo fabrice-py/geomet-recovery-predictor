@@ -174,7 +174,8 @@ def apply_node(unit_type, settings, feed_stream, prop_lookup=None, assay_func=No
             feed_stream, diameter_cm=settings.get("diameter_cm", 15.0),
             pressure_kpa=settings.get("pressure_kpa", 100.0), grid=grid,
             apply_p80_func=apply_p80_func, pct_solids=settings.get("pct_solids", 50.0),
-            underflow_pct_solids=settings.get("underflow_pct_solids", 70.0))
+            underflow_pct_solids=settings.get("underflow_pct_solids", 70.0),
+            prop_lookup=prop_lookup, assay_func=assay_func)
         return {"overflow": over, "underflow": under}
 
     # Separateurs classiques (gravite, magnetique, flottation).
@@ -185,24 +186,26 @@ def apply_node(unit_type, settings, feed_stream, prop_lookup=None, assay_func=No
 def merge_streams(streams, grid=None, assay_func=None):
     """
     Additionne plusieurs flux en un seul (ex. alimentation fraiche + charge circulante), en
-    conservant TOUT ce qui est extensif : masse par mineral, PSD (moyenne massique), or par
-    composante (grammes), eau (le % solides du melange en decoule). Les proprietes propres a
-    un mineral (liberation, associations, etat de flottabilite) sont moyennees en ponderant par
-    la masse DE CE MINERAL dans chaque flux, et non par la masse totale.
+    conservant tout ce qui est extensif : masse par (mineral, classe granulometrique), or par
+    composante (grammes), eau. Les proprietes intensives propres a un mineral et a une classe
+    (liberation, etat de flottabilite) sont moyennees en ponderant par la masse de ce mineral
+    DANS CETTE CLASSE (part libre ou mixte pour l'etat de flottabilite).
     assay_func : fonction mineral -> elements pour les mineraux personnalises.
     """
     import numpy as np
     import gold as au
+    import texture as tx
     from data_models import Stream, LiberationState
     from mineralogy import assays_from_modal
     from size_classes import p80_from_psd, DEFAULT_GRID_UM
-    if grid is None:
-        grid = DEFAULT_GRID_UM
+    from water import water_of
     streams = [s for s in streams if s is not None and s.solids_tph > 1e-12]
     if not streams:
         return None
     if len(streams) == 1:
         return copy.deepcopy(streams[0])
+    if grid is None:
+        grid = tx.stream_grid(streams[0]) or DEFAULT_GRID_UM
 
     total_mass = sum(s.solids_tph for s in streams)
     minerals = []
@@ -210,63 +213,90 @@ def merge_streams(streams, grid=None, assay_func=None):
         for m in s.modal:
             if m not in minerals:
                 minerals.append(m)
-    mass_m = {m: [s.modal.get(m, 0.0) / 100.0 * s.solids_tph for s in streams] for m in minerals}
-    mineral_mass = {m: sum(v) for m, v in mass_m.items()}
-    modal = {m: mineral_mass[m] / total_mass * 100.0 for m in minerals}
+    has_classes = all(s.psd_curve is not None for s in streams)
+    # Masse par (flux, mineral, classe).
+    mass = {m: [s.solids_tph * s.modal.get(m, 0.0) / 100.0 * tx.mineral_psd(s, m) for s in streams]
+            for m in minerals}
+    mass_tot = {m: sum(a.sum() for a in mass[m]) for m in minerals}
+    modal = {m: mass_tot[m] / total_mass * 100.0 for m in minerals}
 
-    def weights(m):
-        tot = mineral_mass[m]
+    psd = mpsd = None
+    if has_classes:
+        mc = {m: sum(mass[m]) for m in minerals}
+        psd = (sum(mc.values()) / total_mass).tolist()
+        mpsd = {m: mc[m] / mc[m].sum() if mc[m].sum() > 1e-15 else np.asarray(psd)
+                for m in minerals}
+
+    def wavg(m, values):
+        """Moyenne ponderee classe par classe par la masse du mineral."""
+        w = mass[m]
+        num = sum(wi * vi for wi, vi in zip(w, values))
+        den = sum(w)
+        fallback = sum(values) / len(values)
+        return np.where(den > 1e-15, num / np.where(den > 1e-15, den, 1.0), fallback)
+
+    classes = {m: wavg(m, [tx.class_liberation(s, m) for s in streams]) for m in minerals}
+
+    def mean_by_mass(m, getter):
+        w = [a.sum() for a in mass[m]]
+        tot = sum(w)
+        vals = [getter(s) for s in streams]
+        pairs = [(wi, v) for wi, v in zip(w, vals) if v is not None]
+        if not pairs:
+            return None
         if tot <= 1e-15:
-            return [s.solids_tph / total_mass for s in streams]
-        return [w / tot for w in mass_m[m]]
+            return pairs[0][1]
+        return sum(wi * v for wi, v in pairs) / max(sum(wi for wi, _ in pairs), 1e-15)
 
-    # PSD : moyenne massique classe par classe.
-    psd = None
-    if all(s.psd_curve is not None for s in streams):
-        psd = sum(np.asarray(s.psd_curve, dtype=float) * s.solids_tph for s in streams) / total_mass
-        psd = psd.tolist()
-
-    # Liberation et associations ponderees par la masse du mineral.
-    lib_deg = {}
-    for m in minerals:
-        w = weights(m)
-        lib_deg[m] = sum(wi * s.liberation.degree.get(m, 0.0) for wi, s in zip(w, streams))
+    texture = None
+    if any(s.liberation.texture for s in streams):
+        texture = {}
+        for m in minerals:
+            v = mean_by_mass(m, lambda s: (s.liberation.texture or {}).get(m))
+            if v is not None:
+                texture[m] = v
     assoc = None
     if any(s.liberation.associations for s in streams):
         assoc = {}
         for m in minerals:
-            w = weights(m)
+            w = [a.sum() for a in mass[m]]
+            tot = sum(w) or 1.0
             acc = {}
             for wi, s in zip(w, streams):
                 for k, v in ((s.liberation.associations or {}).get(m) or {}).items():
-                    acc[k] = acc.get(k, 0.0) + wi * v
+                    acc[k] = acc.get(k, 0.0) + wi / tot * v
             if acc:
                 assoc[m] = acc
 
-    # Etat de flottabilite : moyenne ponderee par la masse du mineral (or libre : par ses grammes).
+    # Etat de flottabilite (classes x etats), pondere par la masse libre / mixte par classe.
     bins = None
     keys = set()
     for s in streams:
         keys |= set(s.flot_bins or {})
     if keys:
-        from laws_flotation import uniform_bins, FREE_GOLD_KEY, LOCKED_SUFFIX
+        from laws_flotation import FREE_GOLD_KEY, LOCKED_SUFFIX, N_FLOT_BINS
         bins = {}
+        nc = len(psd) if psd is not None else 1
         for k in keys:
             if k == FREE_GOLD_KEY:
-                w_raw = [(s.assays.get("Au_free_gt", 0.0)) * s.solids_tph for s in streams]
+                w = [np.full(1, s.assays.get("Au_free_gt", 0.0) * s.solids_tph) for s in streams]
             elif k.endswith(LOCKED_SUFFIX):
                 mk = k[:-len(LOCKED_SUFFIX)]
-                w_raw = [w * (1.0 - s.liberation.degree.get(mk, 1.0))
-                         for w, s in zip(mass_m.get(mk, [0.0] * len(streams)), streams)]
+                w = [a * (1.0 - tx.class_liberation(s, mk))
+                     for a, s in zip(mass.get(mk, [np.zeros(nc)] * len(streams)), streams)]
             else:
-                w_raw = [w * s.liberation.degree.get(k, 1.0)
-                         for w, s in zip(mass_m.get(k, [0.0] * len(streams)), streams)]
-            tot = sum(w_raw)
-            if tot <= 1e-15:
-                continue
-            b = sum((wi / tot) * np.asarray((s.flot_bins or {}).get(k, uniform_bins()))
-                    for wi, s in zip(w_raw, streams))
-            bins[k] = b / b.sum()
+                w = [a * tx.class_liberation(s, k)
+                     for a, s in zip(mass.get(k, [np.zeros(nc)] * len(streams)), streams)]
+            rows = None
+            for wi, s in zip(w, streams):
+                b = (s.flot_bins or {}).get(k)
+                shape = (len(wi), N_FLOT_BINS)
+                b = np.full(shape, 1.0 / N_FLOT_BINS) if b is None else np.asarray(b, dtype=float)
+                contrib = b * np.asarray(wi, dtype=float)[:, None]
+                rows = contrib if rows is None else rows + contrib
+            tot = rows.sum(axis=1, keepdims=True)
+            bins[k] = np.where(tot > 1e-15, rows / np.where(tot > 1e-15, tot, 1.0),
+                               1.0 / N_FLOT_BINS)
 
     assays = assay_func(modal) if assay_func is not None else assays_from_modal(modal)
     if any(au.has_gold(s.assays) for s in streams):
@@ -277,24 +307,33 @@ def merge_streams(streams, grid=None, assay_func=None):
                     comp_g[c] += v * s.solids_tph
         au.write(assays, {c: g / total_mass for c, g in comp_g.items()})
 
-    # Eau : additive ; le % solides du melange en decoule.
-    water = sum(s.solids_tph * (100.0 / s.pct_solids_mass - 1.0) for s in streams
-                if s.pct_solids_mass > 0)
-    pct_solids = 100.0 * total_mass / (total_mass + water) if water > 0 else streams[0].pct_solids_mass
+    water = sum(water_of(s) for s in streams)
+    pct_solids = 100.0 * total_mass / (total_mass + water) if water > 0 else 100.0
 
     profiles = {s.profile_name for s in streams}
-    return Stream(
+    merged = Stream(
         name="merge",
         solids_tph=total_mass,
         modal=modal,
-        liberation=LiberationState(degree=lib_deg, associations=assoc),
+        liberation=LiberationState(degree={m: 1.0 for m in minerals},
+                                   classes=classes if has_classes else None,
+                                   associations=assoc, texture=texture),
         p80_um=round(p80_from_psd(grid, psd), 1) if psd else streams[0].p80_um,
         psd_curve=psd,
         pct_solids_mass=pct_solids,
         assays=assays,
         flot_bins=bins,
         profile_name=profiles.pop() if len(profiles) == 1 else None,
+        size_grid=list(grid) if has_classes else None,
+        mineral_psd=mpsd,
     )
+    merged.water_tph = water
+    if has_classes:
+        tx.refresh_degree(merged)
+    else:
+        for m in minerals:
+            merged.liberation.degree[m] = float(classes[m][0])
+    return merged
 
 
 def solve_once(flowsheet, feed, prop_lookup=None, assay_func=None,
@@ -436,7 +475,11 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
     feed_mass = feed.solids_tph
     load_ceiling = 10.0 * feed_mass  # plafond absolu de charge circulante
     rising_count = 0                 # nb d'iterations consecutives de croissance monotone
-    prev_vectors = None
+    x_vecs = [None] * len(tears)     # tears injectes (vecteurs extensifs)
+    x_prev = [None] * len(tears)
+    g_prev = [None] * len(tears)
+    feed_gold_g = feed.assays.get("Au_gt", 0.0) * feed.solids_tph
+    gold_scale = feed_mass / feed_gold_g if feed_gold_g > 0 else 0.0
 
     status = "max_iter_reached"
     n_iter = 0
@@ -456,11 +499,12 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
                          incoming_override=incoming_override)
 
         new_debits = []
+        computed = []
         for i, tear in enumerate(tears):
             src_node, src_out = tear["from"]
             outs = res["node_outputs"].get(src_node, {})
             stream = outs.get(src_out)
-            tear_streams[i] = stream
+            computed.append(stream)
             new_debits.append(stream.solids_tph if stream is not None else 0.0)
 
         total_tear = sum(new_debits)
@@ -469,23 +513,38 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
         # Plafond absolu : charge circulante ingerable -> on arrete.
         if total_tear > load_ceiling:
             status = "circulating_load_too_high"
+            tear_streams = dict(enumerate(computed))
             break
 
-        # Convergence sur la COMPOSITION complete des tears (masse par mineral, par classe
-        # granulometrique, grammes d'or), et non sur le seul debit total, car un debit stable
-        # peut cacher une PSD ou une mineralogie qui evolue encore. Ecart rapporte au debit
-        # d'alimentation fraiche.
-        new_vectors = [_stream_vector(st) for st in tear_streams.values()]
-        if prev_vectors is None:
-            max_rel = 1.0 if any(v.size for v in new_vectors) else 0.0
-        else:
-            max_rel = 0.0
-            for v_new, v_old in zip(new_vectors, prev_vectors):
-                n = max(v_new.size, v_old.size)
-                a = np.pad(v_new, (0, n - v_new.size)); b = np.pad(v_old, (0, n - v_old.size))
-                if n:
-                    max_rel = max(max_rel, float(np.max(np.abs(a - b))) / max(feed_mass, 1e-9))
-        prev_vectors = new_vectors
+        # Convergence : ecart entre le tear calcule g(x) et le tear injecte x, sur la
+        # COMPOSITION complete (masse par mineral et par classe, eau, or ramene a l'echelle du
+        # debit), rapporte au debit d'alimentation fraiche.
+        max_rel = 0.0
+        for i in range(len(tears)):
+            g_vec = _stream_vector(computed[i], gold_scale)
+            x_vec = x_vecs[i] if x_vecs[i] is not None else np.zeros_like(g_vec)
+            if x_vec.size != g_vec.size:
+                x_vec = np.zeros_like(g_vec)
+            if g_vec.size:
+                max_rel = max(max_rel, float(np.max(np.abs(g_vec - x_vec))) / max(feed_mass, 1e-9))
+            # Acceleration de Wegstein bornee (B11), car une charge circulante d'un composant
+            # dense (or, galene) converge lentement par substitution directe (rapport proche de
+            # 1) : pente secante s par composante, q = s/(s-1) borne a [-5, 0], puis
+            # x_suivant = q.x + (1-q).g(x) ; les grandeurs intensives viennent de g(x).
+            x_next = g_vec
+            if (it >= 2 and computed[i] is not None and x_prev[i] is not None
+                    and g_prev[i] is not None and x_prev[i].size == g_vec.size == g_prev[i].size):
+                dx = x_vec - x_prev[i]
+                dg = g_vec - g_prev[i]
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    slope = np.where(np.abs(dx) > 1e-12, dg / dx, 0.0)
+                    q = np.where(np.abs(slope - 1.0) > 1e-12, slope / (slope - 1.0), 0.0)
+                q = np.clip(q, -5.0, 0.0)
+                x_next = np.maximum(q * x_vec + (1.0 - q) * g_vec, 0.0)
+            x_prev[i], g_prev[i] = x_vec, g_vec
+            x_vecs[i] = x_next
+            tear_streams[i] = (_vector_to_stream(computed[i], x_next, gold_scale, assay_func)
+                               if computed[i] is not None else None)
 
         # Detection de divergence, car une hausse n'est PAS une divergence si elle ralentit
         # (convergence lente) : ainsi on regarde l'ecart entre iterations. Si l'ecart
@@ -504,6 +563,7 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
         prev_debits = new_debits
 
         if len(tears) == 0 or max_rel < tol:
+            tear_streams = dict(enumerate(computed))
             status = "converged"
             break
 
@@ -526,7 +586,7 @@ def water_balance(feed, res):
             "par_noeud_tph": dict(res.get("node_water", {}))}
 
 
-def _stream_vector(stream):
+def _stream_vector(stream, gold_scale=0.0):
     """Vecteur extensif d'un flux (t/h par mineral trie, t/h par classe, g/h d'or par
     composante), car la convergence doit porter sur toute la composition."""
     import gold as au
@@ -534,12 +594,54 @@ def _stream_vector(stream):
         return np.zeros(0)
     m = stream.solids_tph
     from water import water_of
-    parts = [m * stream.modal[k] / 100.0 for k in sorted(stream.modal)] + [water_of(stream)]
-    if stream.psd_curve is not None:
-        parts += [m * p for p in stream.psd_curve]
-    if au.has_gold(stream.assays):
-        parts += [m * v / 1000.0 for v in au.components(stream.assays).values()]
+    import texture as tx
+    parts = [water_of(stream)]
+    for k in sorted(stream.modal):
+        parts += list(m * stream.modal[k] / 100.0 * tx.mineral_psd(stream, k))
+    if au.has_gold(stream.assays) and gold_scale:
+        # Or ramene a l'echelle du debit : un ecart relatif d'or compte autant qu'un ecart
+        # relatif de masse (l'or dense s'accumule dans les charges circulantes et converge
+        # plus lentement que la masse).
+        parts += [m * v * gold_scale for v in au.components(stream.assays).values()]
     return np.asarray(parts, dtype=float)
+
+
+def _vector_to_stream(template, vec, gold_scale, assay_func=None):
+    """Reconstruit un flux depuis son vecteur extensif (inverse de _stream_vector), les
+    grandeurs intensives (liberation par classe, etat de flottabilite, texture...) etant prises
+    du flux modele : sert a injecter un tear accelere (Wegstein)."""
+    import gold as au
+    import texture as tx
+    from mineralogy import assays_from_modal
+    from water import set_water
+    from size_classes import p80_from_psd
+    out = copy.deepcopy(template)
+    nc = tx.n_classes(template)
+    minerals = sorted(template.modal)
+    water = float(vec[0])
+    mass = {m: np.asarray(vec[1 + i * nc: 1 + (i + 1) * nc], dtype=float) for i, m in enumerate(minerals)}
+    total = sum(a.sum() for a in mass.values())
+    if total <= 1e-12:
+        return template
+    out.solids_tph = total
+    out.modal = {m: mass[m].sum() / total * 100.0 for m in template.modal}
+    if template.psd_curve is not None:
+        out.psd_curve = (sum(mass.values()) / total).tolist()
+        out.mineral_psd = {m: mass[m] / mass[m].sum() if mass[m].sum() > 1e-15
+                           else tx.mineral_psd(template, m) for m in template.modal}
+        grid = tx.stream_grid(out)
+        if grid is not None:
+            out.p80_um = round(p80_from_psd(grid, out.psd_curve), 1)
+    gold_comp = None
+    if au.has_gold(template.assays) and gold_scale:
+        g = np.asarray(vec[1 + len(minerals) * nc:], dtype=float)
+        gold_comp = {c: float(v) / gold_scale / total for c, v in zip(au.COMPONENTS, g)}
+    out.assays = assay_func(out.modal) if assay_func is not None else assays_from_modal(out.modal)
+    if gold_comp is not None:
+        au.write(out.assays, gold_comp)
+    set_water(out, water)
+    tx.refresh_degree(out)
+    return out
 
 
 def run_series_as_graph(feed, stages, prop_lookup=None, assay_func=None,

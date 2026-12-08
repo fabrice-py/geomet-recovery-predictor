@@ -5,7 +5,8 @@ mineralogie globale. La loi de Bond relie l'energie specifique (kWh/t) a la redu
 taille, ponderee par la durete du minerai (indice de travail Wi).
 """
 import numpy as np
-from size_classes import make_psd_rosin_rammler, p80_from_psd, DEFAULT_GRID_UM
+from size_classes import (make_psd_rosin_rammler, p80_from_psd, DEFAULT_GRID_UM,
+                          class_representative_sizes)
 
 # Facteur EF1 de Rowland (correction de Bond pour le broyage a sec).
 DRY_GRINDING_FACTOR = 1.3
@@ -112,18 +113,36 @@ def grind_stream(stream, work_index, energy_kwht, grid=None, apply_p80_func=None
            * interstitial_effect_grinding(comblement_u))
     p80_bond = bond_product_p80(f80, work_index, energy_kwht * eff)
 
+    import texture as tx
+    sizes = class_representative_sizes(grid)
+    old_sizes = tx.stream_sizes(stream) if stream.psd_curve is not None else np.asarray(sizes)
+    old_classes = {m: tx.class_liberation(stream, m) for m in stream.modal}
+    old_mpsd = {m: tx.mineral_psd(stream, m) for m in stream.modal} if stream.psd_curve is not None else {}
+    had_classes = stream.psd_curve is not None and bool(stream.liberation.texture)
+
     if modele == "population" and stream.psd_curve is not None:
-        from population_grinding import grind_psd_energy_based, DEFAULT_BALL_DISTRIBUTION
-        from size_classes import class_representative_sizes
+        # Bilan de population PAR MINERAL (Lot 3) : le nombre de pas est cale sur la PSD totale
+        # (energie de Bond), puis le meme operateur S+B est applique a la PSD de chaque mineral,
+        # si bien que les mineraux concentres dans les grossiers (sousverse) sont broyes comme tels.
+        from population_grinding import (grind_psd_energy_based, DEFAULT_BALL_DISTRIBUTION,
+                                         _step_operator, apply_steps)
         dist = ball_distribution if ball_distribution else DEFAULT_BALL_DISTRIBUTION
-        sizes = class_representative_sizes(grid)
-        psd_out, _, _ = grind_psd_energy_based(stream.psd_curve, sizes, grid, dist, p80_bond,
-                                               params=params)
+        psd_out, _, n_eff = grind_psd_energy_based(stream.psd_curve, sizes, grid, dist, p80_bond,
+                                                   params=params)
+        M = _step_operator(sizes, dist, 0.05, params)
+        stream.mineral_psd = {m: apply_steps(M, old_mpsd[m], n_eff) for m in stream.modal}
         stream.psd_curve = psd_out
     else:
+        # Loi de Bond : PSD Rosin-Rammler du P80 de Bond, commune a tous les mineraux.
         stream.psd_curve = make_psd_rosin_rammler(grid, p80_bond, m=1.0)
+        stream.mineral_psd = None
+    stream.size_grid = list(grid)
     p80_out = min(p80_from_psd(grid, stream.psd_curve), f80)
-    regrind_update(stream, f80, p80_out, grid=grid)
+    if had_classes:
+        tx.regrind_classes(stream, old_sizes, old_classes, old_mpsd)
+        regrind_update(stream, f80, p80_out, grid=grid, liberation=False)
+    else:
+        regrind_update(stream, f80, p80_out, grid=grid)
     stream.p80_um = round(p80_out, 1)
     stream.flot_bins = None
     return stream

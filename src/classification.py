@@ -7,6 +7,8 @@ d50 de coupure. C'est le premier separateur qui exploite reellement la PSD.
 Version initiale : partage par taille PURE (la mineralogie ne joue pas encore). Raffinements
 prevus : effet de densite (les denses vont a l'underflow meme fins), apex et vortex finder.
 """
+import copy
+
 import numpy as np
 from size_classes import class_representative_sizes, p80_from_psd, DEFAULT_GRID_UM
 
@@ -72,57 +74,93 @@ def cyclone_partition(size_um, d50, sharpness):
 
 def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
                     sharpness=3.0, apply_p80_func=None, pct_solids=50.0,
-                    underflow_pct_solids=70.0):
+                    underflow_pct_solids=70.0, prop_lookup=None, assay_func=None):
     """
-    Partage un flux en overflow (fin) + underflow (grossier) par classification en taille,
-    car chaque classe granulometrique va majoritairement d'un cote selon sa taille : ainsi
-    on partage la PSD classe par classe, on recalcule masse et PSD de chaque produit, et la
-    mineralogie reste celle de l'alimentation (version taille pure).
+    Partage un flux en overflow (fin) + underflow (grossier), PAR MINERAL ET PAR CLASSE
+    granulometrique (Lot 3, B4) :
+    - effet de densite : chaque type de particule a son propre d50,
+      d50_p = d50 * sqrt((rho_s - 1) / (rho_p - 1)) (Plitt : d50 ~ (rho - 1)^-0.5), rho_s etant
+      la densite du solide d'alimentation ; les mineraux denses coupent plus fin et partent
+      davantage a la sousverse (sur-broyage classique des denses en circuit ferme) ; les
+      particules mixtes prennent leur densite de melange ;
+    - court-circuit : une fraction Rf de chaque classe suit l'eau vers la sousverse sans etre
+      classee, P_sousverse = Rf + (1 - Rf) * Pc(x) ; Rf = part de l'eau d'alimentation qui part
+      a la sousverse, determinee (iterativement) par le % solides cible de la sousverse.
+    Eau : dilution au puisard jusqu'a la consigne, d50 de Plitt a la densite effective.
     Retour : (overflow, underflow), deux Stream.
     """
-    import copy
-    if grid is None:
-        grid = DEFAULT_GRID_UM
+    import numpy as np
+    import texture as tx
+    from water import condition_feed, split_water, water_of
+    from separation import separate
+    from liberation_physics import mixed_density, locked_partners, others_density
+    from mineral_properties import MINERAL_PROPERTIES
+
     if stream.psd_curve is None:
         raise ValueError("classify_stream exige une PSD sur le flux (psd_curve).")
-
-    # Eau (Lot 2, B9) : dilution au puisard jusqu'a la consigne de % solides d'alimentation ;
-    # le d50 (Plitt) utilise la densite EFFECTIVE ; la sousverse emporte l'eau de son % solides
-    # cible, la surverse le reste.
-    from water import condition_feed, split_water, water_of
+    if grid is not None and stream.size_grid is None:
+        stream = copy.deepcopy(stream)
+        stream.size_grid = list(grid)
     stream, added, pct_eff = condition_feed(stream, pct_solids)
-    sizes = class_representative_sizes(grid)   # taille representative de chaque classe
+    sizes = tx.stream_sizes(stream)
     d50, sharp = cyclone_cutpoint(diameter_cm, pressure_kpa, sharpness, pct_solids=pct_eff)
-    psd = stream.psd_curve
 
-    # Pour chaque classe : fraction de sa masse qui part a l'underflow (le reste a l'overflow).
-    p_under = [cyclone_partition(sizes[i], d50, sharp) for i in range(len(psd))]
+    def dens(m):
+        if prop_lookup and m in prop_lookup:
+            return float(prop_lookup[m].get("density", 2.65))
+        return float(MINERAL_PROPERTIES.get(m, {}).get("density", 2.65))
+    rho_s = 1.0 / sum(stream.modal[m] / 100.0 / dens(m) for m in stream.modal if stream.modal[m] > 0)
+    associations = stream.liberation.associations
 
-    # Masse de chaque classe (t/h) = fraction PSD x masse totale.
-    total_mass = stream.solids_tph
-    class_mass = [psd[i] * total_mass for i in range(len(psd))]
-    under_mass = [class_mass[i] * p_under[i] for i in range(len(psd))]
-    over_mass = [class_mass[i] - under_mass[i] for i in range(len(psd))]
+    def pc(rho):
+        d50_p = d50 * np.sqrt((rho_s - 1.0) / max(rho - 1.0, 0.05))
+        return sizes ** sharp / (sizes ** sharp + d50_p ** sharp)
 
-    mass_under = sum(under_mass)
-    mass_over = sum(over_mass)
+    pc_free, pc_tot = {}, {}
+    for m in stream.modal:
+        L = tx.class_liberation(stream, m)
+        partners = locked_partners(m, associations, stream.modal, dens, mean_func=others_density)
+        p_free = pc(dens(m))
+        p_lock = sum(f * pc(mixed_density(dens(m), rb)) for f, rb in partners) if partners else p_free
+        pc_free[m] = p_free
+        pc_tot[m] = L * p_free + (1.0 - L) * p_lock
 
-    def build(mass_by_class, total_out, name):
-        s = copy.deepcopy(stream)
-        s.name = f"{stream.name}_{name}"
-        s.solids_tph = total_out
-        if total_out > 1e-9:
-            # PSD du produit = masses par classe renormalisees.
-            new_psd = [m / total_out for m in mass_by_class]
-            s.psd_curve = new_psd
-            s.p80_um = round(p80_from_psd(grid, new_psd), 1)
-        # Mineralogie et assays inchanges (version taille pure), car la taille ne trie pas
-        # les mineraux entre eux ici : ainsi modal et teneurs restent ceux de l'alimentation.
-        return s
+    w_feed = water_of(stream)
+    feed_c = {m: stream.solids_tph * stream.modal[m] / 100.0 * tx.mineral_psd(stream, m)
+              for m in stream.modal}
+    rf = 0.0
+    for _ in range(50):
+        under_solids = sum((feed_c[m] * (rf + (1 - rf) * pc_tot[m])).sum() for m in stream.modal)
+        w_under = under_solids * (100.0 / underflow_pct_solids - 1.0)
+        rf_new = min(0.9, w_under / w_feed) if w_feed > 1e-12 else 0.0
+        if abs(rf_new - rf) < 1e-10:
+            rf = rf_new
+            break
+        rf = rf_new
 
-    overflow = build(over_mass, mass_over, "overflow")
-    underflow = build(under_mass, mass_under, "underflow")
-    split_water(water_of(stream), underflow, overflow, underflow_pct_solids)
-    overflow.water_added_tph = added
-    underflow.water_added_tph = 0.0
-    return overflow, underflow
+    rec = {m: rf + (1 - rf) * pc_tot[m] for m in stream.modal}
+    free = {m: rf + (1 - rf) * pc_free[m] for m in stream.modal}
+
+    # Or : grains d'or libre a leur taille typique, a leur densite ; or des sulfures avec ses
+    # hotes ; or de gangue enferme avec la gangue (gold.component_rates).
+    gold = None
+    if stream.assays.get("Au_gt", 0) > 0:
+        x_au = tx.gold_particle_size(stream)
+
+        def p_au(rho):
+            d50_p = d50 * np.sqrt((rho_s - 1.0) / (rho - 1.0))
+            return rf + (1 - rf) * x_au ** sharp / (x_au ** sharp + d50_p ** sharp)
+        hosts = [h for h in ("pyrite_co", "arsenopyrite") if stream.modal.get(h, 0) > 0]
+        host_rec = (sum(tx.overall(stream, h, rec[h]) * stream.modal[h] for h in hosts)
+                    / sum(stream.modal[h] for h in hosts)) if hosts else 0.0
+        gold = {"sulfide": host_rec, "native_liberated": p_au(19.0), "native_medium": p_au(11.0),
+                "native_locked": p_au(7.0), "native": p_au(11.0), "gangue": p_au(11.0)}
+
+    under, over = separate(stream, rec, gold_recovery=gold, conc_name="underflow",
+                           tail_name="overflow", assay_func=assay_func, free_recovery=free)
+    split_water(w_feed, under, over, underflow_pct_solids)
+    over.water_added_tph = added
+    under.water_added_tph = 0.0
+    over.cyclone_d50_um = under.cyclone_d50_um = d50
+    over.cyclone_rf = under.cyclone_rf = rf
+    return over, under
