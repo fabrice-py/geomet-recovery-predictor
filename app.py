@@ -22,7 +22,7 @@ import streamlit as st
 from i18n import t, LANGUAGES, param_label, option_label, route_label, profile_label
 from feed_generator import generate_feed, apply_p80, liberation_from_p80
 from mineralogy import ORE_PROFILES, MINERALS, assays_from_modal
-from mineral_properties import MINERAL_PROPERTIES
+from mineral_properties import MINERAL_PROPERTIES, DEFAULT_GRAIN_UM
 from data_models import Stream, LiberationState
 from separation import SeparationUnit, SEPARATION_SPECS, separate
 from laws_gravity import gravity_recovery, gravity_cutpoint, gold_gravity_recovery
@@ -825,7 +825,7 @@ if use_custom_minerals:
                     if name and name.lower() != "nan":
                         rows.append({"mineral": name, "proportion_%": val,
                                      "densite_g_cm3": None, "magnetique": "diamagnetique",
-                                     "flottabilite_0_1": None})
+                                     "flottabilite_0_1": None, "taille_grain_um": None})
                 if rows:
                     st.session_state["drx_rows"] = rows
                     st.success(t("drx_ok", lang, n=len(rows)))
@@ -856,7 +856,7 @@ if use_custom_minerals:
                 st.session_state["custom_rows"].append({
                     "mineral": nom, "proportion_%": 0.0,
                     "densite_g_cm3": 2.65, "magnetique": "diamagnetique",
-                    "flottabilite_0_1": 0.1})
+                    "flottabilite_0_1": 0.1, "taille_grain_um": DEFAULT_GRAIN_UM})
         else:
             # Phase connue : proprietes pre-remplies depuis la base.
             props = MINERAL_PROPERTIES.get(phase_choice, {})
@@ -864,7 +864,8 @@ if use_custom_minerals:
                 "mineral": phase_choice, "proportion_%": 0.0,
                 "densite_g_cm3": props.get("density", 2.65),
                 "magnetique": props.get("magnetic", "diamagnetique"),
-                "flottabilite_0_1": props.get("floatability", 0.1)})
+                "flottabilite_0_1": props.get("floatability", 0.1),
+                "taille_grain_um": props.get("grain_um", DEFAULT_GRAIN_UM)})
 
     st.markdown("**" + t("table1_props", lang) + "**")
     # Source du tableau : les phases ajoutees (session) ou la DRX chargee. On demarre VIDE
@@ -876,7 +877,11 @@ if use_custom_minerals:
         default_props = pd.DataFrame(st.session_state["drx_rows"])
     else:
         default_props = pd.DataFrame(
-            columns=["mineral", "proportion_%", "densite_g_cm3", "magnetique", "flottabilite_0_1"])
+            columns=["mineral", "proportion_%", "densite_g_cm3", "magnetique", "flottabilite_0_1",
+                     "taille_grain_um"])
+    # Colonne taille de grain (Lot 3) : garantie meme pour des phases saisies avant son ajout.
+    if "taille_grain_um" not in default_props.columns:
+        default_props["taille_grain_um"] = None
     if default_props.empty:
         st.info(t("add_phase_empty", lang))
     custom_props = st.data_editor(
@@ -889,6 +894,9 @@ if use_custom_minerals:
                                                            options=MAGNETIC_CATEGORIES),
             "flottabilite_0_1": st.column_config.NumberColumn(t("col_floatability", lang),
                                                               min_value=0.0, max_value=1.0),
+            "taille_grain_um": st.column_config.NumberColumn(t("col_grain", lang),
+                                                             min_value=1.0, max_value=5000.0,
+                                                             help=t("col_grain_help", lang)),
         }, key="props_editor")
     # On resauve les editions de l'utilisateur, car le tableau est la source de verite des
     # valeurs : ainsi les ajouts (bouton) et les editions manuelles coexistent proprement.
@@ -912,6 +920,10 @@ if use_custom_minerals:
             fl = row.get("flottabilite_0_1")
             if fl is None or (isinstance(fl, float) and (pd.isna(fl) or fl == 0.0)):
                 row["flottabilite_0_1"] = props.get("floatability", 0.1)
+            # taille de grain : completer si vide/nulle
+            g = row.get("taille_grain_um")
+            if g is None or (isinstance(g, float) and (pd.isna(g) or g == 0.0)):
+                row["taille_grain_um"] = props.get("grain_um", DEFAULT_GRAIN_UM)
     st.session_state["custom_rows"] = filled
     # Bouton pour repartir de zero (vider les phases), car l'utilisateur peut vouloir
     # recommencer sa composition.
@@ -1222,6 +1234,11 @@ def build_feed():
     props["proportion_%"] = pd.to_numeric(props["proportion_%"], errors="coerce").fillna(0.0)
     props["densite_g_cm3"] = pd.to_numeric(props["densite_g_cm3"], errors="coerce").fillna(2.65)
     props["flottabilite_0_1"] = pd.to_numeric(props["flottabilite_0_1"], errors="coerce").fillna(0.1)
+    if "taille_grain_um" not in props.columns:
+        props["taille_grain_um"] = None
+    props["taille_grain_um"] = pd.to_numeric(props["taille_grain_um"], errors="coerce")
+    props["taille_grain_um"] = props["taille_grain_um"].where(props["taille_grain_um"] > 0,
+                                                              DEFAULT_GRAIN_UM)
     props = props[props["proportion_%"] > 0]
     if len(props) == 0:
         st.error(t("err_define_mineral", lang))
@@ -1234,6 +1251,7 @@ def build_feed():
             "density": float(r["densite_g_cm3"]),
             "magnetic": r["magnetique"],
             "floatability": float(r["flottabilite_0_1"]),
+            "grain_um": float(r["taille_grain_um"]),   # pilote la liberation par classe
         }
     chem_indexed = custom_chem.set_index("mineral")
 
