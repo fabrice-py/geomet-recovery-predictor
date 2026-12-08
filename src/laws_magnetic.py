@@ -85,7 +85,7 @@ def magnetic_recovery(stream, threshold, sharpness, mineral_props=None,
         for m in recovery:
             recovery[m] = recovery[m] + entrainment * (1.0 - recovery[m])
 
-    return {m: round(v, 4) for m, v in recovery.items()}
+    return recovery
 
 
 def magnetic_cutpoint(unit):

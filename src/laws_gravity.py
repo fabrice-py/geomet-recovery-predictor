@@ -10,6 +10,7 @@ import math
 
 from mineral_properties import get_densities
 from liberation_physics import effective_density_assoc
+from gold import components as au_components
 RHO_WATER = 1.0
 
 
@@ -86,7 +87,7 @@ def gravity_recovery(stream, d50, ep, densities=None):
                                           associations, densities)
         if rho_eff is None:   # pas d'association pour ce mineral -> comportement actuel
             rho_eff = effective_density(densities[m], lib, mean_density)
-        recovery[m] = round(partition_probability(rho_eff, d50, ep), 4)
+        recovery[m] = partition_probability(rho_eff, d50, ep)
     return recovery
 
 def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
@@ -124,14 +125,13 @@ def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
     # effective plus basse et se recupere moins bien : ainsi on applique la courbe de
     # partage a chaque classe (bien libere ~19, moyen ~11, enchasse ~7), ce qui etale la
     # courbe teneur-recuperation au lieu d'un "tout ou rien".
-    au_nat_lib = stream.assays.get("Au_native_liberated_gt", 0.0)
-    au_nat_med = stream.assays.get("Au_native_medium_gt", 0.0)
-    au_nat_lock = stream.assays.get("Au_native_locked_gt", 0.0)
     p_nat_lib = partition_probability(19.0, d50, ep)
     p_nat_med = partition_probability(11.0, d50, ep)
     p_nat_lock = partition_probability(7.0, d50, ep)
-    native_recovered = (au_nat_lib * p_nat_lib + au_nat_med * p_nat_med
-                        + au_nat_lock * p_nat_lock)
+    comp = au_components(stream.assays)
+    au_native_total = comp["native_liberated"] + comp["native_medium"] + comp["native_locked"]
+    native_recovered = (comp["native_liberated"] * p_nat_lib + comp["native_medium"] * p_nat_med
+                        + comp["native_locked"] * p_nat_lock)
 
     # Or gangue : densite effective tiree vers la gangue selon la liberation, car un grain
     # d'or mal degage de la silice se comporte comme un composite plus leger.
@@ -147,19 +147,17 @@ def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
     host_grav = (sum(mineral_recovery.get(h, 0.0) * host_mass[h] for h in hosts)
                  / total_host) if total_host > 1e-9 else 0.0
 
-    # Taux du mode natif = fraction de l'or natif reellement recuperee (moyenne ponderee
-    # des 3 classes de liberation), car separate() applique un taux a Au_native_gt : ainsi
-    # on ramene native_recovered a une fraction du natif total.
-    au_native_total = au_nat_lib + au_nat_med + au_nat_lock
     native_rate = (native_recovered / au_native_total) if au_native_total > 1e-9 else 0.0
 
-    # On renvoie un taux PAR MODE (dict), car separate() repartit chaque mode d'or
-    # separement : ainsi en gravite l'or natif (dense) se recupere bien, l'or sulfures peu
-    # (il suit ses sulfures peu denses), et chaque mode voyage correctement en circuit.
+    # Taux PAR SOUS-CLASSE, car separate() transporte chaque classe de liberation de l'or
+    # natif separement : ainsi un etage aval voit l'or natif qui lui reste reellement.
     return {
-        "sulfide": round(host_grav, 4),
-        "native": round(native_rate, 4),
-        "gangue": round(p_gangue, 4),
+        "sulfide": host_grav,
+        "native": native_rate,
+        "native_liberated": p_nat_lib,
+        "native_medium": p_nat_med,
+        "native_locked": p_nat_lock,
+        "gangue": p_gangue,
     }
 
 def gravity_cutpoint(unit):
@@ -185,6 +183,13 @@ def gravity_cutpoint(unit):
         d50 = d50_lo + frac * (d50_hi - d50_lo)
         # Une fréquence loin de l'optimum (~5.5 Hz) dégrade l'Ep, car le tri devient flou.
         ep = ep_base + 0.15 * abs(s["stroke_freq_hz"] - 5.5) / 1.5
+        # Eau de lavage (phenomenologique, a calibrer) : plus d'eau entraine davantage les
+        # legers ET les mixtes vers le rejet, ce qui remonte le d50 (concentre plus propre,
+        # recuperation plus faible). Loin de l'optimum (~20 L/min) le film d'eau est soit trop
+        # mince (stratification incomplete) soit turbulent : l'Ep se degrade.
+        ww = s.get("wash_water_lpm", 20.0)
+        d50 += 0.30 * (ww - 20.0) / 20.0
+        ep += 0.10 * abs(ww - 20.0) / 20.0
 
     elif unit.unit_type == "spiral":
         # La position des splitters règle le d50, car elle décide où l'on coupe le ruban.
@@ -198,7 +203,13 @@ def gravity_cutpoint(unit):
         # le d50 accessible BAISSE : ainsi une forte rotation abaisse le d50.
         frac = (s["rotation_g"] - 50.0) / (300.0 - 50.0)
         d50 = d50_hi - frac * (d50_hi - d50_lo)   # inversé : plus de G -> d50 plus bas
-        ep = ep_base
+        # Eau de fluidisation (phenomenologique, a calibrer) : plus d'eau fluidise le lit et en
+        # expulse les particules legeres et mixtes -> d50 remonte (concentre plus propre). Trop
+        # peu d'eau compacte le lit (les legers restent pieges) et trop d'eau le lessive : l'Ep
+        # se degrade de part et d'autre de l'optimum (~8 L/min).
+        fw = s.get("fluid_water_lpm", 8.0)
+        d50 += 0.25 * (fw - 8.0) / 8.0
+        ep = ep_base + 0.08 * abs(fw - 8.0) / 8.0
 
     else:
         raise ValueError(f"{unit.unit_type} n'est pas un concentrateur gravimétrique")

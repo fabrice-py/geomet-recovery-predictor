@@ -59,24 +59,11 @@ def performance_row(feed, stream, element):
 # ---------------------------------------------------------------- separation simple
 
 def _apply_one(feed, unit_type, settings, prop_lookup=None, assay_func=None):
-    """Applique une unite et renvoie (concentre, rejet), car chaque point de courbe est
-    une separation : ainsi on aiguille vers la bonne loi selon la voie."""
-    unit = SeparationUnit(unit_type, settings)
-    if unit_type in ("shaking_table", "spiral", "falcon"):
-        d50, ep = gravity_cutpoint(unit)
-        reco = gravity_recovery(feed, d50, ep, densities=prop_lookup)
-        au = gold_gravity_recovery(feed, reco, unit, d50=d50, ep=ep)
-        return separate(feed, reco, gold_recovery=au, assay_func=assay_func)
-    elif unit_type == "magnetic":
-        thr, sharp = magnetic_cutpoint(unit)
-        reco = magnetic_recovery(feed, thr, sharp, mineral_props=prop_lookup,
-                                 pct_solids=unit.settings.get("pct_solids", 35.0),
-                                 mode=unit.settings.get("mode", "WHIMS_wet"))
-        return separate(feed, reco, assay_func=assay_func)
-    else:
-        reco = flotation_recovery(feed, unit, mineral_props=prop_lookup)
-        au = gold_flotation_recovery(feed, reco, unit)
-        return separate(feed, reco, gold_recovery=au, assay_func=assay_func)
+    """Applique une unite et renvoie (concentre, rejet), car chaque point de courbe est une
+    separation : ainsi on delegue a apply_unit (meme physique que les circuits, sans copie)."""
+    from circuit import apply_unit
+    unit = SeparationUnit(unit_type, dict(settings))
+    return apply_unit(feed, unit, prop_lookup=prop_lookup, assay_func=assay_func)
 
 
 def grade_recovery_simple(feed, unit_type, base_settings, sweep_param, sweep_values,
@@ -152,37 +139,14 @@ def kinetics_curve(feed, unit, minerals=None, t_max=15.0, n_points=40,
 
     Retour : dict {mineral: (temps[], recuperations[])} pour les mineraux demandes.
     """
-    s = unit.settings
-    collector = s["collector_type"]
-    reverse = (collector == "amine_inverse")
-    dose_factor = 1.0 - math.exp(-s["collector_gpt"] / 80.0)
-    bell = rotor_bell_factor(s["rotor_speed_rpm"])
-    rmax_bonus = 0.10 * (1.0 - math.exp(-s["frother_gpt"] / 25.0))
-    ph = s["pulp_ph"]
-
-    # Par defaut, on trace les mineraux presents en proportion non negligeable, car tracer
-    # une phase absente n'a pas de sens : ainsi on filtre sur le modal.
+    # Par defaut, on trace les mineraux presents en proportion non negligeable.
     if minerals is None:
         minerals = [m for m, pct in feed.modal.items() if pct > 0.01]
-
     times = [t_max * i / (n_points - 1) for i in range(n_points)]
-
-    curves = {}
-    for m in minerals:
-        floatab = effective_floatability(m, s, mineral_props=mineral_props)
-        rmax = min(0.98, 0.02 + 0.95 * (floatab ** 2) + rmax_bonus)
-        k = (0.15 + 1.60 * floatab) * dose_factor * bell
-        if m == "pyrite_co" and not reverse:
-            rmax *= ph_pyrite_factor(ph)
-
-        recs = []
-        for t in times:
-            float_frac = kinetic_recovery(rmax, k, t)
-            rec = (1.0 - float_frac) if reverse else float_frac
-            recs.append(round(100.0 * rec, 2))   # en %
-        curves[m] = (times, recs)
-
-    return curves
+    # On REUTILISE flotation_recovery en ne faisant varier que t : la courbe est ainsi
+    # rigoureusement celle du modele (associations, % solides, entrainement, etat compris).
+    recs_by_t = [flotation_recovery(feed, unit, mineral_props=mineral_props, t=t) for t in times]
+    return {m: (times, [round(100.0 * r[m], 2) for r in recs_by_t]) for m in minerals}
 
 if __name__ == "__main__":
     import numpy as np

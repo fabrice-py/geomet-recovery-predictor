@@ -7,6 +7,10 @@ taille, ponderee par la durete du minerai (indice de travail Wi).
 import numpy as np
 from size_classes import make_psd_rosin_rammler, p80_from_psd, DEFAULT_GRID_UM
 
+# Facteur EF1 de Rowland (correction de Bond pour le broyage a sec).
+DRY_GRINDING_FACTOR = 1.3
+
+
 def solids_effect_grinding(pct_solids, mode, optimum=75.0):
     """Effet du % solides sur le broyage HUMIDE (phenomenologique), car la densite de pulpe
     conditionne le transfert d'energie des boulets aux particules :
@@ -16,7 +20,9 @@ def solids_effect_grinding(pct_solids, mode, optimum=75.0):
     Ne s'applique qu'en voie humide : en sec, pas de pulpe (facteur 1).
     Retour : facteur d'efficacite energetique (<= 1) qui module l'energie specifique."""
     if mode != "humide":
-        return 1.0
+        # Broyage a sec : facteur EF1 de Rowland/Bond, le sec demande 1.3x l'energie du
+        # broyage humide (le Wi de Bond est defini en humide), d'ou une efficacite de 1/1.3.
+        return 1.0 / DRY_GRINDING_FACTOR
     ecart = abs(pct_solids - optimum)
     return max(0.5, 1.0 - 0.010 * ecart)
 
@@ -55,63 +61,53 @@ def bond_product_p80(f80, work_index, energy_kwht):
     inv_sqrt_p80 = w / (10.0 * wi) + 1.0 / np.sqrt(f80)
     p80 = 1.0 / (inv_sqrt_p80 ** 2)
     # On ne "grossit" jamais : un broyeur ne peut que reduire (securite numerique).
-    return round(min(p80, f80), 2)
+    return float(min(p80, f80))
 
 
 def grind_stream(stream, work_index, energy_kwht, grid=None, apply_p80_func=None,
                  pct_solids=75.0, mode="humide", filling_pct=37.0, comblement_u=1.0,
-                 modele="bond", ball_distribution=None):
+                 modele="bond", ball_distribution=None, materiau="personnalise"):
     """
-    Applique un broyage a un flux (en place), car le broyeur transforme la PSD et la
-    liberation sans toucher a la masse ni a la mineralogie : ainsi on calcule le P80 de
-    sortie (Bond), on reconstruit la PSD, puis on recalcule la liberation via apply_p80.
-    apply_p80_func : la fonction apply_p80 (injectee pour eviter un import circulaire).
-    Retour : le flux modifie (P80 reduit, PSD plus fine, liberation amelioree).
+    Applique un broyage a un flux (en place) : P80 de sortie par Bond (energie effective),
+    PSD de sortie (Rosin-Rammler en mode Bond, bilan de population en mode population), puis
+    mise a jour de la liberation et de l'or A PARTIR DE L'ETAT REEL du flux (regrind_update :
+    associations MEB conservees, or conserve par famille), et remise a neuf de l'etat de
+    flottabilite (surfaces fraiches).
+    materiau : preset de broyage ; son Wi (s'il est publie) remplace work_index, et ses
+    constantes de selection sont passees explicitement (aucun etat global modifie).
+    apply_p80_func : conserve pour compatibilite, n'est plus utilise.
+    Retour : le flux modifie.
     """
+    from feed_generator import regrind_update
+    import population_grinding as pg
     if grid is None:
         grid = DEFAULT_GRID_UM
-        # F80 d'entree : lu depuis la PSD si presente, sinon depuis p80_um.
     if stream.psd_curve is not None:
         f80 = p80_from_psd(grid, stream.psd_curve)
     else:
         f80 = stream.p80_um
-    # Efficacite globale du broyage = produit de TROIS facteurs independants, car chacun agit
-    # sur un maillon distinct de la chaine energetique (pas de doublon) :
-    #   - Jb (remplissage en boulets)  -> energie DISPONIBLE (nombre/violence des impacts) ;
-    #   - U  (comblement interstitiel) -> TRANSFERT de cette energie au minerai ;
-    #   - % solides (densite de pulpe) -> RHEOLOGIE (amortissement/dispersion).
-    # Ainsi une conduite mal reglee sur plusieurs leviers cumule les pertes.
+    params = pg.material_params(materiau)
+    wi_preset = pg.material_work_index(materiau)
+    if wi_preset is not None:
+        work_index = wi_preset
+    # Efficacite globale = produit de trois facteurs (energie disponible, transfert, rheologie).
     eff = (solids_effect_grinding(pct_solids, mode)
            * filling_effect_grinding(filling_pct)
            * interstitial_effect_grinding(comblement_u))
-    energy_effective = energy_kwht * eff
-    # P80 de reference par la loi de Bond (energie effective) : c'est l'ancre energetique.
-    p80_bond = bond_product_p80(f80, work_index, energy_effective)
+    p80_bond = bond_product_p80(f80, work_index, energy_kwht * eff)
 
     if modele == "population" and stream.psd_curve is not None:
-        # Modele par bilan de population : Bond cale l'energie (via p80_bond), la DISTRIBUTION
-        # DE BOULETS faconne la forme de la PSD. Ainsi deux charges a energie egale donnent des
-        # granulometries differentes (efficacite ET forme).
         from population_grinding import grind_psd_energy_based, DEFAULT_BALL_DISTRIBUTION
         from size_classes import class_representative_sizes
         dist = ball_distribution if ball_distribution else DEFAULT_BALL_DISTRIBUTION
         sizes = class_representative_sizes(grid)
-        psd_out, p80_pop, _ = grind_psd_energy_based(
-            stream.psd_curve, sizes, grid, dist, p80_bond)
+        psd_out, _, _ = grind_psd_energy_based(stream.psd_curve, sizes, grid, dist, p80_bond,
+                                               params=params)
         stream.psd_curve = psd_out
-        stream.p80_um = p80_pop
-        # Recalcule la liberation sur le P80 obtenu, sans reconstruire la PSD (deja faconnee).
-        if apply_p80_func is not None:
-            saved = list(stream.psd_curve)
-            apply_p80_func(stream, p80_pop, grid=grid)
-            stream.psd_curve = saved   # on re-impose la PSD du bilan de population
-            stream.p80_um = p80_pop
-        return stream
-
-    # Modele Bond (simple) : P80 -> PSD Rosin-Rammler (comportement de reference).
-    if apply_p80_func is not None:
-        apply_p80_func(stream, p80_bond, grid=grid)
     else:
         stream.psd_curve = make_psd_rosin_rammler(grid, p80_bond, m=1.0)
-        stream.p80_um = round(p80_from_psd(grid, stream.psd_curve), 1)
+    p80_out = min(p80_from_psd(grid, stream.psd_curve), f80)
+    regrind_update(stream, f80, p80_out, grid=grid)
+    stream.p80_um = round(p80_out, 1)
+    stream.flot_bins = None
     return stream

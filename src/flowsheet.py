@@ -135,6 +135,9 @@ def has_cycle(flowsheet):
 
 import copy
 
+import numpy as np
+
+
 def apply_node(unit_type, settings, feed_stream, prop_lookup=None, assay_func=None,
                grid=None, apply_p80_func=None):
     """
@@ -150,21 +153,9 @@ def apply_node(unit_type, settings, feed_stream, prop_lookup=None, assay_func=No
     from classification import classify_stream
 
     if unit_type == "ball_mill":
-        import population_grinding as pg
-        # Application du preset materiau AVANT le broyage (voir circuit.py pour le detail),
-        # car le moteur graphe est la voie utilisee par l'interface multi-voies : ainsi le
-        # materiau choisi agit aussi dans l'app. "personnalise" restaure les valeurs par defaut.
-        materiau = settings.get("materiau", "personnalise")
-        if materiau != "personnalise":
-            pg.apply_material_preset(materiau)
-        else:
-            pg.reset_material_defaults()
-        # Le Wi du preset ecrase le curseur (voir circuit.py), car le materiau fixe sa durete.
-        wi_effectif = pg.material_work_index(materiau)
-        if wi_effectif is None:
-            wi_effectif = settings.get("work_index", 15.0)
+        # Le materiau (preset) est passe a grind_stream, sans modifier d'etat global.
         ground = copy.deepcopy(feed_stream)
-        grind_stream(ground, work_index=wi_effectif,
+        grind_stream(ground, work_index=settings.get("work_index", 15.0),
                      energy_kwht=settings.get("energy_kwht", 10.0),
                      grid=grid, apply_p80_func=apply_p80_func,
                                           pct_solids=settings.get("pct_solids", 75.0),
@@ -172,7 +163,8 @@ def apply_node(unit_type, settings, feed_stream, prop_lookup=None, assay_func=No
                      filling_pct=settings.get("filling_pct", 37.0),
                      comblement_u=settings.get("comblement_u", 1.0),
                      modele=settings.get("modele_broyage", "bond"),
-                     ball_distribution=settings.get("ball_distribution"))
+                     ball_distribution=settings.get("ball_distribution"),
+                     materiau=settings.get("materiau", "personnalise"))
         return {"out": ground}
     
     if unit_type == "hydrocyclone":
@@ -187,12 +179,17 @@ def apply_node(unit_type, settings, feed_stream, prop_lookup=None, assay_func=No
     conc, tail = apply_unit(feed_stream, unit, prop_lookup=prop_lookup, assay_func=assay_func)
     return {"concentre": conc, "rejet": tail}
 
-def merge_streams(streams, grid=None):
+def merge_streams(streams, grid=None, assay_func=None):
     """
-    Additionne plusieurs flux en un seul, car un noeud peut recevoir plusieurs alimentations
-    (ex. alimentation fraiche + charge circulante de retour) : ainsi on somme les masses par
-    mineral, on recombine les PSD ponderees par la masse, et l'on reconstruit un flux unique.
+    Additionne plusieurs flux en un seul (ex. alimentation fraiche + charge circulante), en
+    conservant TOUT ce qui est extensif : masse par mineral, PSD (moyenne massique), or par
+    composante (grammes), eau (le % solides du melange en decoule). Les proprietes propres a
+    un mineral (liberation, associations, etat de flottabilite) sont moyennees en ponderant par
+    la masse DE CE MINERAL dans chaque flux, et non par la masse totale.
+    assay_func : fonction mineral -> elements pour les mineraux personnalises.
     """
+    import numpy as np
+    import gold as au
     from data_models import Stream, LiberationState
     from mineralogy import assays_from_modal
     from size_classes import p80_from_psd, DEFAULT_GRID_UM
@@ -205,45 +202,91 @@ def merge_streams(streams, grid=None):
         return copy.deepcopy(streams[0])
 
     total_mass = sum(s.solids_tph for s in streams)
-    # Masse par mineral = somme des (fraction modale x masse) de chaque flux.
-    minerals = set()
+    minerals = []
     for s in streams:
-        minerals.update(s.modal.keys())
-    mineral_mass = {m: 0.0 for m in minerals}
-    for s in streams:
-        for m, pct in s.modal.items():
-            mineral_mass[m] += pct / 100.0 * s.solids_tph
-    modal = {m: round(mineral_mass[m] / total_mass * 100.0, 4) for m in minerals}
+        for m in s.modal:
+            if m not in minerals:
+                minerals.append(m)
+    mass_m = {m: [s.modal.get(m, 0.0) / 100.0 * s.solids_tph for s in streams] for m in minerals}
+    mineral_mass = {m: sum(v) for m, v in mass_m.items()}
+    modal = {m: mineral_mass[m] / total_mass * 100.0 for m in minerals}
 
-    # PSD ponderee par la masse, car chaque flux apporte sa distribution : ainsi la PSD
-    # resultante est la moyenne massique classe par classe.
+    def weights(m):
+        tot = mineral_mass[m]
+        if tot <= 1e-15:
+            return [s.solids_tph / total_mass for s in streams]
+        return [w / tot for w in mass_m[m]]
+
+    # PSD : moyenne massique classe par classe.
     psd = None
     if all(s.psd_curve is not None for s in streams):
-        n_classes = len(streams[0].psd_curve)
-        psd = [0.0] * n_classes
-        for s in streams:
-            for i in range(n_classes):
-                psd[i] += s.psd_curve[i] * s.solids_tph
-        psd = [round(p / total_mass, 6) for p in psd]
+        psd = sum(np.asarray(s.psd_curve, dtype=float) * s.solids_tph for s in streams) / total_mass
+        psd = psd.tolist()
 
-    # Liberation ponderee par la masse (approximation raisonnable).
+    # Liberation et associations ponderees par la masse du mineral.
     lib_deg = {}
     for m in minerals:
-        num = sum(s.liberation.degree.get(m, 0.0) * s.solids_tph for s in streams)
-        lib_deg[m] = round(num / total_mass, 3)
+        w = weights(m)
+        lib_deg[m] = sum(wi * s.liberation.degree.get(m, 0.0) for wi, s in zip(w, streams))
+    assoc = None
+    if any(s.liberation.associations for s in streams):
+        assoc = {}
+        for m in minerals:
+            w = weights(m)
+            acc = {}
+            for wi, s in zip(w, streams):
+                for k, v in ((s.liberation.associations or {}).get(m) or {}).items():
+                    acc[k] = acc.get(k, 0.0) + wi * v
+            if acc:
+                assoc[m] = acc
 
-    assays = assays_from_modal(modal)
-    merged = Stream(
+    # Etat de flottabilite : moyenne ponderee par la masse du mineral (or libre : par ses grammes).
+    bins = None
+    keys = set()
+    for s in streams:
+        keys |= set(s.flot_bins or {})
+    if keys:
+        from laws_flotation import uniform_bins, FREE_GOLD_KEY
+        bins = {}
+        for k in keys:
+            if k == FREE_GOLD_KEY:
+                w_raw = [(s.assays.get("Au_free_gt", 0.0)) * s.solids_tph for s in streams]
+            else:
+                w_raw = mass_m.get(k, [0.0] * len(streams))
+            tot = sum(w_raw)
+            if tot <= 1e-15:
+                continue
+            b = sum((wi / tot) * np.asarray((s.flot_bins or {}).get(k, uniform_bins()))
+                    for wi, s in zip(w_raw, streams))
+            bins[k] = b / b.sum()
+
+    assays = assay_func(modal) if assay_func is not None else assays_from_modal(modal)
+    if any(au.has_gold(s.assays) for s in streams):
+        comp_g = {c: 0.0 for c in au.COMPONENTS}
+        for s in streams:
+            if au.has_gold(s.assays):
+                for c, v in au.components(s.assays).items():
+                    comp_g[c] += v * s.solids_tph
+        au.write(assays, {c: g / total_mass for c, g in comp_g.items()})
+
+    # Eau : additive ; le % solides du melange en decoule.
+    water = sum(s.solids_tph * (100.0 / s.pct_solids_mass - 1.0) for s in streams
+                if s.pct_solids_mass > 0)
+    pct_solids = 100.0 * total_mass / (total_mass + water) if water > 0 else streams[0].pct_solids_mass
+
+    profiles = {s.profile_name for s in streams}
+    return Stream(
         name="merge",
-        solids_tph=round(total_mass, 4),
+        solids_tph=total_mass,
         modal=modal,
-        liberation=LiberationState(degree=lib_deg),
+        liberation=LiberationState(degree=lib_deg, associations=assoc),
         p80_um=round(p80_from_psd(grid, psd), 1) if psd else streams[0].p80_um,
         psd_curve=psd,
-        pct_solids_mass=streams[0].pct_solids_mass,
+        pct_solids_mass=pct_solids,
         assays=assays,
+        flot_bins=bins,
+        profile_name=profiles.pop() if len(profiles) == 1 else None,
     )
-    return merged
 
 
 def solve_once(flowsheet, feed, prop_lookup=None, assay_func=None,
@@ -293,7 +336,7 @@ def solve_once(flowsheet, feed, prop_lookup=None, assay_func=None,
     while queue:
         node_id = queue.popleft()
         node = nodes[node_id]
-        feed_in = merge_streams(incoming[node_id], grid=grid)
+        feed_in = merge_streams(incoming[node_id], grid=grid, assay_func=assay_func)
         node_feeds[node_id] = feed_in
         if feed_in is None:
             node_outputs[node_id] = {}
@@ -357,7 +400,7 @@ def find_tear_edges(flowsheet):
 
 
 def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
-                    grid=None, apply_p80_func=None, tol=0.001, max_iter=100):
+                    grid=None, apply_p80_func=None, tol=1e-6, max_iter=500):
     """
     Resout un flowsheet AVEC boucles par iteration de point fixe (methode du tear stream),
     car un circuit ferme est circulaire : ainsi on coupe les flux de retour, on les suppose
@@ -381,6 +424,7 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
     feed_mass = feed.solids_tph
     load_ceiling = 10.0 * feed_mass  # plafond absolu de charge circulante
     rising_count = 0                 # nb d'iterations consecutives de croissance monotone
+    prev_vectors = None
 
     status = "max_iter_reached"
     n_iter = 0
@@ -415,14 +459,21 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
             status = "circulating_load_too_high"
             break
 
-        # Convergence : variation relative de chaque tear sous le seuil.
-        max_rel = 0.0
-        for i in range(len(tears)):
-            d_new, d_old = new_debits[i], prev_debits[i]
-            if d_new > 1e-9:
-                max_rel = max(max_rel, abs(d_new - d_old) / d_new)
-            elif d_old > 1e-9:
-                max_rel = max(max_rel, 1.0)
+        # Convergence sur la COMPOSITION complete des tears (masse par mineral, par classe
+        # granulometrique, grammes d'or), et non sur le seul debit total, car un debit stable
+        # peut cacher une PSD ou une mineralogie qui evolue encore. Ecart rapporte au debit
+        # d'alimentation fraiche.
+        new_vectors = [_stream_vector(st) for st in tear_streams.values()]
+        if prev_vectors is None:
+            max_rel = 1.0 if any(v.size for v in new_vectors) else 0.0
+        else:
+            max_rel = 0.0
+            for v_new, v_old in zip(new_vectors, prev_vectors):
+                n = max(v_new.size, v_old.size)
+                a = np.pad(v_new, (0, n - v_new.size)); b = np.pad(v_old, (0, n - v_old.size))
+                if n:
+                    max_rel = max(max_rel, float(np.max(np.abs(a - b))) / max(feed_mass, 1e-9))
+        prev_vectors = new_vectors
 
         # Detection de divergence, car une hausse n'est PAS une divergence si elle ralentit
         # (convergence lente) : ainsi on regarde l'ecart entre iterations. Si l'ecart
@@ -450,6 +501,21 @@ def solve_iterative(flowsheet, feed, prop_lookup=None, assay_func=None,
             "n_iter": n_iter, "converged": converged, "status": status,
             "tear_debits": prev_debits if converged else [round(d, 2) for d in new_debits],
             "n_tears": len(tears), "history": history}
+def _stream_vector(stream):
+    """Vecteur extensif d'un flux (t/h par mineral trie, t/h par classe, g/h d'or par
+    composante), car la convergence doit porter sur toute la composition."""
+    import gold as au
+    if stream is None:
+        return np.zeros(0)
+    m = stream.solids_tph
+    parts = [m * stream.modal[k] / 100.0 for k in sorted(stream.modal)]
+    if stream.psd_curve is not None:
+        parts += [m * p for p in stream.psd_curve]
+    if au.has_gold(stream.assays):
+        parts += [m * v / 1000.0 for v in au.components(stream.assays).values()]
+    return np.asarray(parts, dtype=float)
+
+
 def run_series_as_graph(feed, stages, prop_lookup=None, assay_func=None,
                         grid=None, apply_p80_func=None, returns=None):
     """

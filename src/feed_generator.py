@@ -17,6 +17,24 @@ import pandas as pd
 from data_models import Stream, LiberationState
 from mineralogy import ORE_PROFILES, assays_from_modal
 from size_classes import DEFAULT_GRID_UM, make_psd_rosin_rammler, p80_from_psd
+import gold as au
+
+# Bornes de l'echelle de finesse : P80 = P80_FINE_UM -> finesse 1 ; P80 = borne max de la grille
+# -> finesse 0. Une SEULE loi pour le generateur, apply_p80, le rebroyage et les mineraux custom,
+# car des echelles differentes donnaient des liberations differentes pour un meme P80.
+P80_FINE_UM = 45.0
+
+
+def fineness_from_p80(p80, grid=None):
+    """Finesse de broyage (0 grossier - 1 fin) normalisee sur la grille ETENDUE."""
+    grid_max = max(grid if grid is not None else DEFAULT_GRID_UM)
+    f = 1.0 - (float(p80) - P80_FINE_UM) / (grid_max - P80_FINE_UM)
+    return float(np.clip(f, 0.0, 1.0))
+
+
+def liberation_law(p80, grid=None):
+    """Degre de liberation moyen predit par la finesse (loi commune a tout le code)."""
+    return float(np.clip(0.55 + 0.35 * fineness_from_p80(p80, grid), 0.0, 1.0))
 
 def generate_feed(profile_name="polymetallic_refractory_au", n_samples=500, seed=42, feed_tph=100.0, assay_noise_pct=0.0, grid=None):
     """
@@ -39,7 +57,8 @@ def generate_feed(profile_name="polymetallic_refractory_au", n_samples=500, seed
     # Tirage de la finesse de broyage P80, car elle conditionne la libération : ainsi
     # un P80 faible (broyage fin) se traduira plus bas par une meilleure libération.
     p80 = np.clip(rng.normal(150, 45, n_samples), 45, 300)
-    fineness = 1 - (p80 - 45) / (300 - 45)   # normalisation de 0 (grossier) à 1 (fin)
+    # Normalisation de 0 (grossier) a 1 (fin) sur la grille etendue (loi commune).
+    fineness = np.array([fineness_from_p80(v, grid) for v in p80])
 
     # Tirage de la minéralogie modale par une loi de Dirichlet, car elle garantit
     # d'office que les proportions somment à 100 % (contrainte de fermeture).
@@ -59,7 +78,7 @@ def generate_feed(profile_name="polymetallic_refractory_au", n_samples=500, seed
     streams = []
     for i in range(n_samples):
         # Assemblage de la minéralogie modale de l'échantillon i sous forme de dict.
-        modal = {m: round(float(modal_matrix[i, j]), 3)
+        modal = {m: float(modal_matrix[i, j])
                  for j, m in enumerate(minerals)}
 
         # Reconstruction des teneurs élémentaires par stœchiométrie (minéral -> élément).
@@ -124,24 +143,13 @@ def generate_feed(profile_name="polymetallic_refractory_au", n_samples=500, seed
             # de broyage, car il faut liberer le grain : ainsi broyage grossier -> ~0.
             au_gangue_recoverable = au_gangue * fineness[i]
 
-            stream.assays["Au_gt"] = round(total_au, 2)
-            stream.assays["Au_refractory_frac"] = round(refractory, 3)
-            stream.assays["Au_sulfide_gt"] = round(au_sulfide, 3)
-            stream.assays["Au_native_gt"] = round(au_native, 3)
-            stream.assays["Au_gangue_gt"] = round(au_gangue, 3)
-            stream.assays["Au_gangue_recoverable_gt"] = round(au_gangue_recoverable, 3)
-            # Distribution de LIBERATION de l'or natif, car un grain d'or mal degage se
-            # recupere mal en gravite : ainsi on scinde le natif en trois classes selon la
-            # finesse, ce qui etale la courbe teneur-recuperation (au lieu d'un "tout ou rien").
-            L = fineness[i]
-            f_lib = L
-            f_lock = (1 - L) ** 2
-            f_med = max(0.0, 1 - f_lib - f_lock)
-            stream.assays["Au_native_liberated_gt"] = round(au_native * f_lib, 3)
-            stream.assays["Au_native_medium_gt"] = round(au_native * f_med, 3)
-            stream.assays["Au_native_locked_gt"] = round(au_native * f_lock, 3)
-            # Conserve l'ancienne cle pour compatibilite (or "libre" = natif + gangue libere).
-            stream.assays["Au_free_gt"] = round(au_native + au_gangue_recoverable, 2)
+            comp = {"sulfide": au_sulfide,
+                    "gangue_recoverable": au_gangue_recoverable,
+                    "gangue_locked": au_gangue - au_gangue_recoverable}
+            # Distribution de LIBERATION de l'or natif (3 classes selon la finesse), car un
+            # grain mal degage se recupere mal en gravite.
+            comp.update(au.split_native(au_native, fineness[i]))
+            au.write(stream.assays, comp)
 
         streams.append(stream)
 
@@ -163,84 +171,84 @@ def streams_to_dataframe(streams):
     return pd.DataFrame(rows)
 
 def apply_p80(stream, p80, grid=None):
+    """
+    Definit la finesse d'une ALIMENTATION : reconstruit la PSD (Rosin-Rammler) pour le P80
+    vise, recalcule la liberation (loi commune) et, pour un profil aurifere, le deportement de
+    l'or selon le profil. Les associations MEB sont conservees. Modifie le flux en place.
+    Pour un flux deja en circuit (rebroyage), utiliser regrind_update (conserve l'etat reel).
+    """
     if grid is None:
         grid = DEFAULT_GRID_UM
-    """
-    Recalcule la liberation et la distribution de l'or d'un flux pour un P80 donne, car le
-    P80 regle par l'utilisateur doit reellement piloter la liberation (et donc les
-    recuperations) : ainsi on refait, de façon deterministe, ce que generate_feed calcule,
-    mais avec le P80 effectif. Modifie le flux en place.
-    """
-
-    # Borne le P80 a la plage de la grille (la borne haute suit la grille etendue), car on ne
-    # peut pas representer un P80 plus grossier que la plus grosse classe : ainsi apply_p80
-    # accepte desormais des alimentations grossieres (jusqu'a la limite de la grille).
     grid_max = max(grid)
     p80 = float(np.clip(p80, 10, grid_max))
-    # La PSD est la verite : on la reconstruit pour le P80 vise (Rosin-Rammler), puis on
-    # redecoule le P80 de la PSD, car changer la finesse revient a changer la distribution.
     stream.psd_curve = make_psd_rosin_rammler(grid, p80, m=1.0)
     p80_eff = p80_from_psd(grid, stream.psd_curve)
-    fineness = 1 - (p80_eff - 45) / (grid_max - 45)
-    fineness = float(np.clip(fineness, 0.0, 1.0))
+    fineness = fineness_from_p80(p80_eff, grid)
     stream.p80_um = round(p80_eff, 1)
 
-    # Liberation par mineral, deterministe (sans bruit), car un reglage utilisateur doit
-    # etre reproductible : ainsi la liberation est une fonction lisse du P80.
-    degree = {m: float(np.clip(0.55 + 0.35 * fineness, 0, 1)) for m in stream.modal}
-    stream.liberation = LiberationState(degree={m: round(v, 3) for m, v in degree.items()})
+    # Liberation deterministe (reglage reproductible), associations MEB conservees.
+    lib = round(liberation_law(p80_eff, grid), 3)
+    stream.liberation = LiberationState(degree={m: lib for m in stream.modal},
+                                        classes=stream.liberation.classes,
+                                        associations=stream.liberation.associations)
 
-    # Cascade de l'or, si present, recalculee avec le P80 effectif.
     profile_name = getattr(stream, "profile_name", None)
     if profile_name is None or profile_name not in ORE_PROFILES:
         return stream
     profile = ORE_PROFILES[profile_name]
     if not profile.get("gold_bearing", False):
         return stream
-
     total_au = stream.assays.get("Au_gt", 0.0)
     if total_au <= 1e-9:
         return stream
 
-    # Part refractaire recalculee, car broyer plus fin libere une partie de l'or des
-    # sulfures : ainsi refractory baisse quand la finesse monte.
-    hosts = profile["au_hosts"]
-    host_modal = sum(stream.modal.get(h, 0.0) for h in hosts)
+    # Part refractaire selon les hotes et la finesse (deportement du PROFIL, alimentation).
+    host_modal = sum(stream.modal.get(h, 0.0) for h in profile["au_hosts"])
     host_norm = float(np.clip(host_modal / 5.0, 0, 1))
     refractory = float(np.clip(0.25 + 0.50 * host_norm + 0.20 * (1 - fineness), 0, 0.95))
-
-    au_sulfide = total_au * refractory
     nf = profile.get("au_native_frac", 1.0)
     gf = profile.get("au_gangue_frac", 0.0)
     denom = nf + gf if (nf + gf) > 1e-9 else 1.0
     non_sulfide = total_au * (1 - refractory)
     au_native = non_sulfide * nf / denom
     au_gangue = non_sulfide * gf / denom
-    au_gangue_recoverable = au_gangue * fineness
-
-    L = fineness
-    f_lib = L
-    f_lock = (1 - L) ** 2
-    f_med = max(0.0, 1 - f_lib - f_lock)
-
-    stream.assays["Au_refractory_frac"] = round(refractory, 3)
-    stream.assays["Au_sulfide_gt"] = round(au_sulfide, 3)
-    stream.assays["Au_native_gt"] = round(au_native, 3)
-    stream.assays["Au_gangue_gt"] = round(au_gangue, 3)
-    stream.assays["Au_gangue_recoverable_gt"] = round(au_gangue_recoverable, 3)
-    stream.assays["Au_native_liberated_gt"] = round(au_native * f_lib, 3)
-    stream.assays["Au_native_medium_gt"] = round(au_native * f_med, 3)
-    stream.assays["Au_native_locked_gt"] = round(au_native * f_lock, 3)
-    stream.assays["Au_free_gt"] = round(au_native + au_gangue_recoverable, 2)
+    comp = {"sulfide": total_au * refractory,
+            "gangue_recoverable": au_gangue * fineness,
+            "gangue_locked": au_gangue * (1 - fineness)}
+    comp.update(au.split_native(au_native, fineness))
+    au.write(stream.assays, comp)
     return stream
 
-def liberation_from_p80(p80):
-    """Degre de liberation moyen deduit du P80, car la finesse de broyage pilote la
-    liberation : ainsi base et custom utilisent la meme loi que les profils (coherence)."""
-    p80 = float(np.clip(p80, 10, 300))
-    fineness = 1 - (p80 - 45) / (300 - 45)
-    fineness = float(np.clip(fineness, 0.0, 1.0))
-    return round(float(np.clip(0.55 + 0.35 * fineness, 0, 1)), 3)
+
+def regrind_update(stream, p80_old, p80_new, grid=None):
+    """
+    Met a jour liberation et or d'un flux DEJA en circuit apres broyage (la PSD a deja ete
+    calculee par le broyeur), car il faut partir de l'etat REEL du flux et non du profil :
+    - liberation : la part non liberee de chaque mineral decroit dans le rapport predit par la
+      loi, 1-L_new = (1-L_old) * (1-law(p80_new)) / (1-law(p80_old)) ; ainsi les ecarts entre
+      mineraux (mesures MEB, bruit) sont conserves et un broyeur ne fait que liberer ;
+    - associations MEB conservees ;
+    - or : totaux par famille conserves, re-repartition interne (gold.regrind).
+    """
+    if grid is None:
+        grid = DEFAULT_GRID_UM
+    law_old = liberation_law(p80_old, grid)
+    law_new = liberation_law(p80_new, grid)
+    ratio = (1.0 - law_new) / (1.0 - law_old) if law_old < 1.0 else 1.0
+    ratio = min(1.0, ratio)
+    degree = {m: float(np.clip(1.0 - (1.0 - stream.liberation.degree.get(m, law_old)) * ratio, 0, 1))
+              for m in stream.modal}
+    stream.liberation = LiberationState(degree=degree, classes=stream.liberation.classes,
+                                        associations=stream.liberation.associations)
+    if au.has_gold(stream.assays):
+        comp = au.regrind(au.components(stream.assays), fineness_from_p80(p80_new, grid))
+        au.write(stream.assays, comp)
+    return stream
+
+
+def liberation_from_p80(p80, grid=None):
+    """Degre de liberation moyen deduit du P80 (meme loi que les profils, grille etendue)."""
+    return round(liberation_law(float(np.clip(p80, 10, max(grid or DEFAULT_GRID_UM))), grid), 3)
 
 if __name__ == "__main__":
     # Génération des deux profils, car on veut vérifier que l'architecture tient sur

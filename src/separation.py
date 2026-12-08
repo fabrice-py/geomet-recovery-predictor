@@ -113,81 +113,85 @@ class SeparationUnit:
 
 
 def separate(stream, recovery_by_mineral, gold_recovery=None,
-             conc_name="concentre", tail_name="rejet", assay_func=None):
+             conc_name="concentre", tail_name="rejet", assay_func=None, bin_recovery=None):
     """
     Partage d'un flux en concentre + rejet a partir d'une recuperation par mineral, car
     c'est l'operation commune a toutes les voies : ainsi chaque mineral voit sa masse
     repartie selon son taux, puis on reconstruit entierement les deux flux de sortie.
-    gold_recovery : soit un float (fraction de l'or TOTAL au concentre), soit un dict par
-    MODE {"sulfide":.., "native":.., "gangue":..}, car chaque mode d'or a sa propre
-    recuperation (l'or des sulfures suit ses hotes, l'or natif a sa flottabilite, etc.) :
-    ainsi on repartit chaque mode separement et l'on reconstruit les sous-cles dans chaque
-    produit, ce qui permet a l'or de voyager correctement a travers un circuit.
+
+    gold_recovery : float (meme taux pour tout l'or) ou dict par mode/sous-classe (voir
+    gold.component_rates). Chaque composante d'or est transportee en GRAMMES, si bien que
+    l'or total des produits egale toujours celui de l'alimentation.
+    bin_recovery : {cle: np.ndarray} recuperation par classe de flottabilite (flottation),
+    pour que les produits portent leur nouvel etat de flottabilite. Pour les autres voies,
+    l'etat est transmis tel quel (le partage est suppose independant de la flottabilite).
+    Aucun arrondi ici : on arrondit a l'affichage seulement.
     """
+    import numpy as np
+    import gold as au
+
     minerals = list(stream.modal.keys())
     feed_mass = {m: stream.solids_tph * stream.modal[m] / 100.0 for m in minerals}
     conc_mass = {m: feed_mass[m] * recovery_by_mineral.get(m, 0.0) for m in minerals}
     tail_mass = {m: feed_mass[m] - conc_mass[m] for m in minerals}
 
-    # Modes d'or transportes (en grammes contenus), car on conserve le metal et non la
-    # teneur : ainsi chaque mode est reparti selon son propre taux de recuperation.
-    au_modes = {
-        "sulfide": "Au_sulfide_gt",
-        "native": "Au_native_gt",
-        "gangue": "Au_gangue_recoverable_gt",
-    }
-    # Grammes de chaque mode a l'alimentation.
-    mode_feed_g = {mode: stream.assays.get(key, 0.0) * stream.solids_tph
-                   for mode, key in au_modes.items()}
-
-    # Taux de recuperation par mode, car gold_recovery peut etre un float (meme taux pour
-    # tout) ou un dict (un taux par mode) : ainsi on normalise vers un dict.
-    if gold_recovery is None:
-        mode_rec = {mode: 0.0 for mode in au_modes}
-    elif isinstance(gold_recovery, dict):
-        mode_rec = {mode: float(gold_recovery.get(mode, 0.0)) for mode in au_modes}
+    # Or : grammes par composante, repartis selon le taux de chaque composante.
+    gold_present = au.has_gold(stream.assays)
+    if gold_present:
+        comp_feed_g = {c: v * stream.solids_tph for c, v in au.components(stream.assays).items()}
+        rates = au.component_rates(gold_recovery, recovery_by_mineral, stream.modal)
+        comp_conc_g = {c: comp_feed_g[c] * rates[c] for c in au.COMPONENTS}
+        comp_tail_g = {c: comp_feed_g[c] - comp_conc_g[c] for c in au.COMPONENTS}
     else:
-        # Float : meme taux applique a tous les modes (compatibilite).
-        mode_rec = {mode: float(gold_recovery) for mode in au_modes}
+        comp_conc_g = comp_tail_g = None
 
-    # Grammes de chaque mode au concentre et au rejet.
-    mode_conc_g = {mode: mode_feed_g[mode] * mode_rec[mode] for mode in au_modes}
-    mode_tail_g = {mode: mode_feed_g[mode] - mode_conc_g[mode] for mode in au_modes}
+    # Etat de flottabilite des produits.
+    def split_bins(take_conc):
+        src = stream.flot_bins or {}
+        keys = set(src) | set(bin_recovery or {})
+        if not keys:
+            return None
+        out = {}
+        for k in keys:
+            if k in src:
+                b = np.asarray(src[k], dtype=float)
+            else:
+                b = np.full(len(bin_recovery[k]), 1.0 / len(bin_recovery[k]))
+            if bin_recovery and k in bin_recovery:
+                r = np.asarray(bin_recovery[k], dtype=float)
+                b = b * (r if take_conc else (1.0 - r))
+            tot = b.sum()
+            out[k] = b / tot if tot > 1e-15 else np.full(len(b), 1.0 / len(b))
+        return out
 
-    def build(mass_dict, name, mode_grams):
+    def build(mass_dict, name, comp_g, take_conc):
         total = sum(mass_dict.values())
-        if total <= 1e-9:
+        if total <= 1e-12:
             modal = {m: 0.0 for m in minerals}
             assays = {}
         else:
-            modal = {m: round(mass_dict[m] / total * 100.0, 4) for m in minerals}
+            modal = {m: mass_dict[m] / total * 100.0 for m in minerals}
             assays = assay_func(modal) if assay_func is not None else assays_from_modal(modal)
-            # Reconstruction des sous-cles d'or (teneur = grammes du mode / masse produit),
-            # car chaque mode se reconcentre differemment : ainsi les modes voyagent intacts.
-            au_total_g = sum(mode_grams.values())
-            if au_total_g > 0:
-                assays["Au_gt"] = round(au_total_g / total, 3)
-                assays["Au_sulfide_gt"] = round(mode_grams["sulfide"] / total, 3)
-                assays["Au_native_gt"] = round(mode_grams["native"] / total, 3)
-                assays["Au_gangue_recoverable_gt"] = round(mode_grams["gangue"] / total, 3)
+            if comp_g is not None:
+                au.write(assays, {c: comp_g[c] / total for c in au.COMPONENTS})
         lib = LiberationState(degree=dict(stream.liberation.degree),
                               classes=stream.liberation.classes,
                               associations=stream.liberation.associations)
         return Stream(
             name=f"{stream.name}_{name}",
-            solids_tph=round(total, 4),
+            solids_tph=total,
             modal=modal,
             liberation=lib,
             p80_um=stream.p80_um,
             psd_curve=stream.psd_curve,
             pct_solids_mass=stream.pct_solids_mass,
             assays=assays,
+            flot_bins=split_bins(take_conc),
+            profile_name=stream.profile_name,
         )
 
-    conc_modes = {mode: mode_conc_g[mode] for mode in au_modes}
-    tail_modes = {mode: mode_tail_g[mode] for mode in au_modes}
-    return (build(conc_mass, conc_name, conc_modes),
-            build(tail_mass, tail_name, tail_modes))
+    return (build(conc_mass, conc_name, comp_conc_g, True),
+            build(tail_mass, tail_name, comp_tail_g, False))
 
 
 if __name__ == "__main__":

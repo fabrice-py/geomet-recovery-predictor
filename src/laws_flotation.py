@@ -13,6 +13,8 @@ viendront au 5b.
 
 import math
 
+import numpy as np
+
 from mineral_properties import MINERAL_PROPERTIES
 from liberation_physics import effective_floatability_assoc
 
@@ -22,6 +24,40 @@ def kinetic_recovery(rmax, k, t):
     vers un plateau : ainsi la récupération croît puis sature à Rmax.
     """
     return rmax * (1.0 - math.exp(-k * t))
+
+
+# --- Etat de flottabilite (Lot 1, A6) -------------------------------------------------------
+# La loi R = Rmax (1 - exp(-k t)) dit qu'une fraction Rmax du mineral flotte (constante k) et que
+# le reste (1 - Rmax) ne flotte pas DANS CES CONDITIONS. Appliquer a nouveau Rmax au rejet d'une
+# cellule re-flottait la part deja refusee : 3 cellules de 5 min recuperaient bien plus qu'une
+# cellule de 15 min. On represente donc chaque mineral par une distribution de sa masse sur des
+# classes de "qualite de flottation" q (0-1) ; des conditions de Rmax donne font flotter les
+# particules de q >= 1 - Rmax. Le rejet garde la memoire de ce qui a ete refuse, et des
+# conditions plus favorables (activation, plus de collecteur) remontent le seuil normalement.
+N_FLOT_BINS = 200
+_EDGES = np.linspace(0.0, 1.0, N_FLOT_BINS + 1)
+FREE_GOLD_KEY = "_Au_free"   # etat de flottabilite de l'or libre (natif + gangue liberee)
+
+
+def uniform_bins():
+    return np.full(N_FLOT_BINS, 1.0 / N_FLOT_BINS)
+
+
+def floatable_overlap(rmax):
+    """Part de chaque classe de qualite qui est flottable sous des conditions de Rmax donne."""
+    thr = 1.0 - rmax
+    return np.clip((_EDGES[1:] - thr) * N_FLOT_BINS, 0.0, 1.0)
+
+
+def bin_flotation(bins, rmax, k, t, entrainment=0.0, reverse=False):
+    """Recuperation au concentre par classe et totale, pour une population donnee.
+    Retour : (recuperation totale, recuperation par classe)."""
+    bins = uniform_bins() if bins is None else np.asarray(bins, dtype=float)
+    f = floatable_overlap(rmax) * (1.0 - math.exp(-k * t))
+    if not reverse and entrainment > 0:
+        f = f + entrainment * (1.0 - f)
+    rec_bins = (1.0 - f) if reverse else f
+    return float(np.dot(bins, rec_bins)), rec_bins
 
 
 def rotor_bell_factor(rpm, rpm_opt=1200.0, width=350.0):
@@ -83,126 +119,104 @@ def ph_pyrite_factor(ph):
     return max(0.1, min(1.0, 1.0 - (ph - 8.0) / 4.0))
 
 
-def flotation_recovery(stream, unit, mineral_props=None):
-    """
-    Récupération par minéral en flottation, car c'est le produit qu'attend separate() :
-    ainsi on part de la flottabilité effective (selon le collecteur), on module k par la
-    dose et l'agitation, Rmax par le moussant, on déprime la pyrite selon le pH, puis on
-    convertit la fraction montée dans la mousse en récupération au concentré selon le
-    sens (directe : mousse = concentré ; inverse : mousse = rejet).
-    """
+def flotation_kinetic_params(stream, unit, mineral_props=None):
+    """Parametres cinetiques (rmax, k) par mineral et entrainement, car la recuperation, la
+    courbe cinetique et le suivi de l'etat de flottabilite doivent partager EXACTEMENT la meme
+    loi : ainsi on la calcule a un seul endroit.
+    Retour : ({mineral: (rmax, k)}, entrainment, reverse)."""
     s = unit.settings
-    t = s["residence_min"]
     collector = s["collector_type"]
     reverse = (collector == "amine_inverse")
-
     dose_factor = 1.0 - math.exp(-s["collector_gpt"] / 80.0)
     bell = rotor_bell_factor(s["rotor_speed_rpm"])
     rmax_bonus = 0.10 * (1.0 - math.exp(-s["frother_gpt"] / 25.0))
     ph = s["pulp_ph"]
-    # Effet du % solides (densite de pulpe) : k reduit si trop dilue, entrainement de gangue si
-    # trop dense, car la densite de pulpe conditionne collisions et selectivite.
     k_solids, entrainment = solids_effect_flotation(s.get("pct_solids", 32.0))
 
-    # Table des flottabilites de tous les mineraux du flux, car les associations ont besoin de
-    # la flottabilite des mineraux associes (pas seulement celle du mineral courant).
     floatab_table = {mm: effective_floatability(mm, s, mineral_props=mineral_props)
                      for mm in stream.modal}
     associations = getattr(stream.liberation, "associations", None)
     depressed = s.get("depressed_minerals", [])
     activated = s.get("activated_minerals", [])
 
-    recovery = {}
+    params = {}
     for m in stream.modal:
         floatab = floatab_table[m]
-        # Associations (chemin 2) : la flottabilite depend de la liberation. On enrichit
-        # SEULEMENT la flottabilite native, car depression/activation sont des choix chimiques
-        # de l'operateur qui priment : ainsi un mineral deprime reste deprime quelle que soit
-        # sa liberation. Fallback si pas d'association (comportement actuel).
+        # Associations (chemin 2) : seule la flottabilite native est modulee par la liberation,
+        # car depression/activation sont des choix chimiques qui priment.
         if m not in depressed and m not in activated:
             lib = stream.liberation.degree.get(m, 1.0)
             f_assoc = effective_floatability_assoc(m, floatab, lib, associations, floatab_table)
             if f_assoc is not None:
                 floatab = f_assoc
         rmax = min(0.98, 0.02 + 0.95 * (floatab ** 2) + rmax_bonus)
-        k = (0.15 + 1.60 * floatab) * dose_factor * bell * k_solids   # % solides module la cinetique
-
-        # Dépression de la pyrite en milieu alcalin (uniquement flottation directe).
+        k = (0.15 + 1.60 * floatab) * dose_factor * bell * k_solids
+        # Depression de la pyrite en milieu alcalin (flottation directe uniquement).
         if m == "pyrite_co" and not reverse:
             rmax *= ph_pyrite_factor(ph)
-
-        float_frac = kinetic_recovery(rmax, k, t)   # fraction montant dans la mousse
-
-        # Entrainement mecanique (% solides eleve) : les mineraux PEU flottables sont emportes
-        # dans la mousse chargee, car une pulpe dense entraine la gangue sans selectivite : ainsi
-        # on ajoute une recuperation parasite proportionnelle a l'entrainement, plus forte pour
-        # les mineraux peu flottables (deja peu montants). Ne s'applique qu'en flottation directe.
-        if not reverse and entrainment > 0:
-            # Poids d'entrainement : maximal pour un mineral non flottable (float_frac faible).
-            float_frac = float_frac + entrainment * (1.0 - float_frac)
-
-        # Conversion mousse -> concentré, car en flottation inverse la mousse est le
-        # rejet : ainsi le concentré récupère ce qui NE monte PAS.
-        recovery[m] = round(1.0 - float_frac if reverse else float_frac, 4)
-    return recovery
+        params[m] = (rmax, k)
+    return params, entrainment, reverse
 
 
-def gold_flotation_recovery(stream, mineral_recovery, unit):
+def flotation_recovery(stream, unit, mineral_props=None, t=None, detailed=False):
     """
-    Recuperation de l'or au concentre en flottation, selon ses trois modes, car chacun a un
-    comportement propre : ainsi l'or des sulfures suit ses hotes (pyrite/arseno), l'or natif
-    a sa flottabilite propre passee dans la cinetique (donc sensible aux reglages), et l'or
-    de gangue ne flotte quasiment pas. En flottation inverse (fer), pas d'or a traiter.
-
-    Renvoie une fraction 0-1 de l'or TOTAL partant au concentre (ce qu'attend separate()).
+    Recuperation par mineral en flottation : flottabilite effective -> (rmax, k) -> cinetique
+    du premier ordre appliquee a l'ETAT DE FLOTTABILITE du flux (une cellule ne re-flotte pas
+    ce qu'une cellule identique a deja refuse), plus entrainement mecanique (pulpe dense,
+    flottation directe). En flottation inverse la mousse est le rejet.
+    t : temps de sejour (min), par defaut celui de l'unite (sert a la courbe cinetique).
+    detailed=True renvoie aussi la recuperation par classe de flottabilite (pour separate()).
     """
+    if t is None:
+        t = unit.settings["residence_min"]
+    params, entrainment, reverse = flotation_kinetic_params(stream, unit, mineral_props)
+    bins_state = stream.flot_bins or {}
+    recovery, bin_rec = {}, {}
+    for m, (rmax, k) in params.items():
+        rec, rb = bin_flotation(bins_state.get(m), rmax, k, t, entrainment, reverse)
+        recovery[m] = rec
+        bin_rec[m] = rb
+    return (recovery, bin_rec) if detailed else recovery
+
+
+def gold_flotation_recovery(stream, mineral_recovery, unit, t=None, detailed=False):
+    """
+    Recuperation de l'or au concentre en flottation, par mode : l'or des sulfures suit ses
+    hotes, l'or libre (natif + gangue liberee) a sa flottabilite propre passee dans la meme
+    cinetique et le meme suivi d'etat que les mineraux, l'or de gangue enferme suit la gangue
+    (gere par gold.component_rates). En flottation inverse (fer), l'or n'est pas traite.
+    """
+    empty = ({}, {}) if detailed else {}
     if unit.settings["collector_type"] == "amine_inverse":
-        return 0.0
-
+        return empty
     total_au = stream.assays.get("Au_gt", None)
     if total_au is None or total_au <= 1e-9:
-        return 0.0
+        return empty
 
-    au_sulfide = stream.assays.get("Au_sulfide_gt", 0.0)
-    au_native = stream.assays.get("Au_native_gt", 0.0)
-    au_gangue_recov = stream.assays.get("Au_gangue_recoverable_gt", 0.0)
-
-    # 1) Or des sulfures : suit ses hotes (moyenne ponderee par leur masse), car il est pige
-    # dans pyrite/arseno : ainsi il flotte quand elles flottent -> sensible aux reglages via
-    # mineral_recovery des sulfures.
+    # 1) Or des sulfures : suit ses hotes (moyenne ponderee par leur masse).
     hosts = ["arsenopyrite", "pyrite_co"]
     host_mass = {h: stream.modal.get(h, 0.0) for h in hosts}
     total_host = sum(host_mass.values())
     host_recovery = (sum(mineral_recovery.get(h, 0.0) * host_mass[h] for h in hosts)
                      / total_host) if total_host > 1e-9 else 0.0
 
-    # 2) Or natif : flottabilite propre moderee, passee dans la MEME cinetique que les
-    # mineraux, car l'or natif flotte mais moins bien qu'attache a un sulfure : ainsi
-    # collecteur, dose, temps et moussant l'affectent (reglages actifs).
+    # 2) Or libre : flottabilite propre (0.85, a calibrer), meme cinetique que les mineraux.
     s = unit.settings
-    t = s["residence_min"]
+    if t is None:
+        t = s["residence_min"]
     dose_factor = 1.0 - math.exp(-s["collector_gpt"] / 80.0)
     bell = rotor_bell_factor(s["rotor_speed_rpm"])
     rmax_bonus = 0.10 * (1.0 - math.exp(-s["frother_gpt"] / 25.0))
-    native_floatab = 0.85   # or natif libere : bonne flottabilite (hydrophobe, xanthate), a calibrer
+    k_solids, _ = solids_effect_flotation(s.get("pct_solids", 32.0))
+    native_floatab = 0.85
     rmax_nat = min(0.98, 0.02 + 0.95 * (native_floatab ** 2) + rmax_bonus)
-    k_nat = (0.15 + 1.60 * native_floatab) * dose_factor * bell
-    native_recovery = kinetic_recovery(rmax_nat, k_nat, t)
+    k_nat = (0.15 + 1.60 * native_floatab) * dose_factor * bell * k_solids
+    bins = (stream.flot_bins or {}).get(FREE_GOLD_KEY)
+    free_rec, free_bins = bin_flotation(bins, rmax_nat, k_nat, t)
 
-    # 3) Or de gangue RECUPERABLE : c'est de l'or LIBERE par le broyage, donc detache de la
-    # silice -> il se comporte comme de l'or natif nouvellement libere, et flotte comme lui
-    # (et non comme la gangue). Ainsi broyer fin ameliore la recuperation au lieu de la
-    # degrader : l'or libere devient flottable.
-    gangue_recovery = native_recovery
+    rates = {"sulfide": host_recovery, "native": free_rec, "gangue": free_rec}
+    return (rates, {FREE_GOLD_KEY: free_bins}) if detailed else rates
 
-    # On renvoie un taux PAR MODE (dict), car separate() repartit chaque mode d'or
-    # separement : ainsi l'or des sulfures suit ses hotes, l'or natif sa cinetique, etc.,
-    # et chaque mode voyage correctement a travers un circuit.
-    return {
-        "sulfide": round(host_recovery, 4),
-        "native": round(native_recovery, 4),
-        "gangue": round(gangue_recovery, 4),
-    }
 
 if __name__ == "__main__":
     # Test : flottation directe d'un minerai polymétallique, car on veut voir les

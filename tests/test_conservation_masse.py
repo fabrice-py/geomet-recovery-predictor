@@ -80,5 +80,5 @@ def test_charge_circulante_conserve_masse():
     res = solve_iterative(fs, f, grid=DEFAULT_GRID_UM, apply_p80_func=apply_p80)
     assert res["status"] == "converged"
     total_final = sum(s.solids_tph for _, s in res["finals"])
-    # Tolerance un peu plus large car la convergence s'arrete au seuil (0.1%).
-    assert abs(total_final - f.solids_tph) < 0.5
+    # Convergence testee sur la composition complete (seuil 1e-6 du debit alimente).
+    assert abs(total_final - f.solids_tph) < 1e-2

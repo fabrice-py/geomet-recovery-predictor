@@ -104,10 +104,10 @@ def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
     def build(mass_by_class, total_out, name):
         s = copy.deepcopy(stream)
         s.name = f"{stream.name}_{name}"
-        s.solids_tph = round(total_out, 4)
+        s.solids_tph = total_out
         if total_out > 1e-9:
             # PSD du produit = masses par classe renormalisees.
-            new_psd = [round(m / total_out, 6) for m in mass_by_class]
+            new_psd = [m / total_out for m in mass_by_class]
             s.psd_curve = new_psd
             s.p80_um = round(p80_from_psd(grid, new_psd), 1)
         # Mineralogie et assays inchanges (version taille pure), car la taille ne trie pas
