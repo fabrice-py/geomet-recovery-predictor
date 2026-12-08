@@ -367,14 +367,14 @@ TRANSLATIONS = {
 PARAM_LABELS = {
     # Shaking table
     "deck_slope_deg": {"fr": "Pente de la table (deg)", "en": "Deck slope (deg)"},
-    "stroke_freq_hz": {"fr": "Fréquence de rotation (Hz)", "en": "Rotation frequency (Hz)"},
+    "stroke_freq_hz": {"fr": "Fréquence de secousse (Hz)", "en": "Stroke frequency (Hz)"},
     "wash_water_lpm": {"fr": "Eau de lavage (lpm)", "en": "Washing water (lpm)"},
     # Spiral
     "feed_rate_tph": {"fr": "Debit d'alimentation (t/h)", "en": "Feed rate (t/h)"},
     "splitter_pos": {"fr": "Position du separateur", "en": "Splitter position"},
     # Falcon
     "rotation_g": {"fr": "Force centrifuge (G)", "en": "Centrifugal force (G)"},
-    "fluid_water_lpm": {"fr": "Eau de lavage (lpm)", "en": "Washing water (lpm)"},
+    "fluid_water_lpm": {"fr": "Eau de fluidisation (lpm)", "en": "Fluidization water (lpm)"},
     # Magnetic
     "mode": {"fr": "Mode", "en": "Mode"},
     "field_tesla": {"fr": "Intensite du champ (T)", "en": "Field strength (T)"},

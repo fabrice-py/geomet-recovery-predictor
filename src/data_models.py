@@ -56,6 +56,13 @@ class Stream:
     # --- pulpe / eau ---
     pct_solids_mass: float = 35.0             # % solides massique
 
+    # --- etat de flottabilite (Lot 1, A6) ---
+    # {mineral: np.ndarray} distribution de la masse du mineral sur des classes de "qualite
+    # de flottation" (voir laws_flotation). None = population fraiche (uniforme), car une
+    # cellule ne doit pas re-flotter ce qu'une cellule identique precedente a deja refuse.
+    flot_bins: Optional[dict] = None
+    profile_name: Optional[str] = None        # profil d'origine (deportement de l'or)
+
     # --- champs derives (calcules plus tard, pas saisis) ---
     assays: dict = field(default_factory=dict)   # {element: %} reconstruit par stoechio
     water_tph: float = 0.0

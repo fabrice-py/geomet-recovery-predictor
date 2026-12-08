@@ -35,9 +35,10 @@ def apply_unit(stream, unit, conc_name="concentre", tail_name="rejet",  prop_loo
                         assay_func=assay_func)
 
     elif unit.unit_type == "flotation":
-        reco = flotation_recovery(stream, unit, mineral_props=prop_lookup)
-        au_reco = gold_flotation_recovery(stream, reco, unit)
-        return separate(stream, reco, gold_recovery=au_reco,
+        reco, bins = flotation_recovery(stream, unit, mineral_props=prop_lookup, detailed=True)
+        au_reco, au_bins = gold_flotation_recovery(stream, reco, unit, detailed=True)
+        bins.update(au_bins)
+        return separate(stream, reco, gold_recovery=au_reco, bin_recovery=bins,
                         conc_name=conc_name, tail_name=tail_name, assay_func=assay_func)
 
     else:
@@ -66,23 +67,9 @@ def run_series(feed, stages, prop_lookup=None, assay_func=None,
         if unit.unit_type == "ball_mill":
             s = unit.settings
             import copy
-            import population_grinding as pg
-            # Application du preset materiau AVANT le broyage, car il pose les constantes de
-            # selection (forme + vitesse) : ainsi le broyage reflete le materiau choisi. Le mode
-            # "personnalise" restaure les valeurs par defaut, pour qu'aucun preset d'un run
-            # precedent ne reste colle (les globales du module persistent entre appels).
-            materiau = s.get("materiau", "personnalise")
-            if materiau != "personnalise":
-                pg.apply_material_preset(materiau)
-            else:
-                pg.reset_material_defaults()
-            # Le Wi du preset ecrase le curseur, car choisir un materiau fixe sa durete (option a) :
-            # ainsi le mode Bond reflete la broyabilite du materiau. En "personnalise", le curseur agit.
-            wi_effectif = pg.material_work_index(materiau)
-            if wi_effectif is None:
-                wi_effectif = s.get("work_index", 15.0)
+            # Le materiau (preset) est passe a grind_stream, sans modifier d'etat global.
             ground = copy.deepcopy(current)
-            grind_stream(ground, work_index=wi_effectif,
+            grind_stream(ground, work_index=s.get("work_index", 15.0),
                          energy_kwht=s.get("energy_kwht", 10.0),
                          grid=grid, apply_p80_func=apply_p80_func,
                                                   pct_solids=s.get("pct_solids", 75.0),
@@ -90,7 +77,8 @@ def run_series(feed, stages, prop_lookup=None, assay_func=None,
                          filling_pct=s.get("filling_pct", 37.0),
                          comblement_u=s.get("comblement_u", 1.0),
                          modele=s.get("modele_broyage", "bond"),
-                         ball_distribution=s.get("ball_distribution"))
+                         ball_distribution=s.get("ball_distribution"),
+                         materiau=s.get("materiau", "personnalise"))
             mill_outputs[stage_name] = ground
             current = ground
         elif unit.unit_type == "hydrocyclone":

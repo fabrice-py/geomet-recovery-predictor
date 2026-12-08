@@ -92,9 +92,9 @@ CIRCUIT_TEMPLATES = {
 }
 
 SWEEP_PARAMS = {
-    "shaking_table": ["deck_slope_deg", "wash_water_lpm", "feed_rate_tph"],
-    "spiral": ["wash_water_lpm", "feed_rate_tph"],
-    "falcon": ["g_force", "fluidization_lpm"],
+    "shaking_table": ["deck_slope_deg", "stroke_freq_hz", "wash_water_lpm"],
+    "spiral": ["splitter_pos", "feed_rate_tph"],
+    "falcon": ["rotation_g", "fluid_water_lpm"],
     "magnetic": ["field_tesla", "drum_speed_rpm"],
     "flotation": ["collector_gpt", "pulp_ph", "residence_min"],
 }
@@ -1197,7 +1197,7 @@ def build_feed():
             st.stop()
         modal = {m: round(v / total * 100, 3) for m, v in custom_modal.items()}
         assays = assays_from_modal(modal)
-        lib = LiberationState(degree={m: liberation_from_p80(p80) for m in modal})
+        lib = LiberationState(degree={m: liberation_from_p80(p80, st.session_state["grid"]) for m in modal})
         feed = Stream(name="minerai_base", solids_tph=feed_tph, modal=modal,
                       liberation=lib, p80_um=p80, assays=assays)
         apply_meb_liberation(feed)
@@ -1234,7 +1234,7 @@ def build_feed():
         return {el: round(v, 3) for el, v in out.items()}
 
     assays = caf(modal)
-    lib = LiberationState(degree={m: liberation_from_p80(p80) for m in modal})
+    lib = LiberationState(degree={m: liberation_from_p80(p80, st.session_state["grid"]) for m in modal})
     feed = Stream(name="minerai_custom", solids_tph=feed_tph, modal=modal,
                   liberation=lib, p80_um=p80, assays=assays)
     return feed, prop_lookup, caf
@@ -1700,10 +1700,6 @@ if st.session_state.get("has_result"):
             import population_grinding as pg
             from comminution import grind_stream
             mat_s = settings.get("materiau", "personnalise")
-            if mat_s != "personnalise":
-                pg.apply_material_preset(mat_s)
-            else:
-                pg.reset_material_defaults()
             wi_eff = pg.material_work_index(mat_s)
             if wi_eff is None:
                 wi_eff = settings.get("work_index", 15.0)
@@ -1716,7 +1712,8 @@ if st.session_state.get("has_result"):
                          filling_pct=settings.get("filling_pct", 37.0),
                          comblement_u=settings.get("comblement_u", 1.0),
                          modele=settings.get("modele_broyage", "bond"),
-                         ball_distribution=settings.get("ball_distribution"))
+                         ball_distribution=settings.get("ball_distribution"),
+                         materiau=mat_s)
             st.subheader(t("performance", lang, el=element))
             st.write(t("mill_result", lang, p_in=round(feed.p80_um, 1),
                        p_out=round(ground.p80_um, 1),

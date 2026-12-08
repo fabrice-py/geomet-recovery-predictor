@@ -69,7 +69,7 @@ def make_psd_rosin_rammler(grid, p80, m=1.0):
     total = sum(fracs)
     if total > 1e-12:
         fracs = [f / total for f in fracs]
-    return [round(f, 6) for f in fracs]
+    return [float(f) for f in fracs]
 
 
 def p80_from_psd(grid, psd):
@@ -97,12 +97,12 @@ def p80_from_psd(grid, psd):
     # Interpolation lineaire pour trouver la taille ou passant = 0.80.
     target = 0.80
     if passings[-1] <= target:
-        return round(sizes[-1], 1)      # tout est fin : P80 au-dela de la borne max
+        return float(sizes[-1])      # tout est fin : P80 au-dela de la borne max
     if passings[0] >= target:
-        return round(sizes[0], 1)       # deja 80% sous la plus petite borne
+        return float(sizes[0])       # deja 80% sous la plus petite borne
     for i in range(len(sizes) - 1):
         if passings[i] <= target <= passings[i + 1]:
             # interpolation lineaire
             frac = (target - passings[i]) / (passings[i + 1] - passings[i])
-            return round(sizes[i] + frac * (sizes[i + 1] - sizes[i]), 1)
-    return round(sizes[-1], 1)
+            return float(sizes[i] + frac * (sizes[i + 1] - sizes[i]))
+    return float(sizes[-1])

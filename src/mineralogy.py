@@ -83,7 +83,7 @@ def assays_from_modal(modal: dict) -> dict:
             raise ValueError(f"Mineral inconnu dans la base : {mineral}")
         for element, frac in MINERALS[mineral].items():
             assays[element] = assays.get(element, 0.0) + pct * frac
-    return {el: round(v, 3) for el, v in assays.items()}
+    return assays
 
 
 if __name__ == "__main__":
