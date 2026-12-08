@@ -29,6 +29,12 @@ TRANSLATIONS = {
     # ----- Sidebar : minerai -----
     "ore_header": {"fr": "1. Minerai", "en": "1. Ore"},
     "feed_rate": {"fr": "Debit d'alimentation (t/h)", "en": "Feed rate (t/h)"},
+    "feed_pct_solids": {"fr": "% solides de l'alimentation", "en": "Feed % solids"},
+    "feed_pct_solids_help": {
+        "fr": "Pulpe d'usine : 30-40 %. Minerai concassé alimentant un broyeur : 95-97 %. "
+              "Les appareils diluent jusqu'à leur consigne mais ne peuvent pas épaissir.",
+        "en": "Plant pulp: 30-40 %. Crushed ore feeding a mill: 95-97 %. "
+              "Units dilute to their set point but cannot thicken."},
     "mode": {"fr": "Mode", "en": "Mode"},
     "mode_profile": {"fr": "Profil predefini", "en": "Preset profile"},
     "mode_base": {"fr": "Mineralogie (base)", "en": "Mineralogy (base)"},
@@ -398,10 +404,20 @@ PARAM_LABELS = {
     "comblement_u": {"fr": "Comblement interstitiel U", "en": "Interstitial filling U"},
     "modele_broyage": {"fr": "Modèle de broyage", "en": "Grinding model"},
     "materiau": {"fr": "Matériau (preset de broyage)", "en": "Material (grinding preset)"},
+    "energy_mode": {"fr": "Pilotage du broyeur", "en": "Mill control"},
+    "power_kw": {"fr": "Puissance du broyeur (kW)", "en": "Mill power (kW)"},
+    "conc_pct_solids": {"fr": "% solides du concentré", "en": "Concentrate % solids"},
+    "underflow_pct_solids": {"fr": "% solides de la sousverse", "en": "Underflow % solids"},
+    "cell_model": {"fr": "Modèle de cellule", "en": "Cell model"},
+    "n_cells": {"fr": "Nombre de cellules (banc continu)", "en": "Number of cells (continuous bank)"},
 }
 
 # Libelles des OPTIONS de type de collecteur (les valeurs, pas le parametre).
 OPTION_LABELS = {
+    "energie_specifique": {"fr": "Énergie spécifique imposée (kWh/t)", "en": "Imposed specific energy (kWh/t)"},
+    "puissance": {"fr": "Puissance (kW / débit réel)", "en": "Power (kW / actual throughput)"},
+    "batch": {"fr": "Essai batch (laboratoire)", "en": "Batch test (laboratory)"},
+    "continu": {"fr": "Banc continu (cellules en mélange parfait)", "en": "Continuous bank (perfectly mixed cells)"},
     # Type de collecteur (flottation)
     "xanthate_SIBX": {"fr": "Xanthate (direct)", "en": "Xanthate (direct)"},
     "amine_inverse": {"fr": "Amine (inverse)", "en": "Amine (inverse)"},

@@ -12,7 +12,7 @@ vise les bons sens de variation et non une précision calibrée.
 import math
 
 from mineral_properties import MINERAL_PROPERTIES
-from liberation_physics import effective_susceptibility_assoc
+from liberation_physics import mixed_susceptibility, locked_partners, population_recovery
 
 # Traduction catégorie magnétique -> susceptibilité indicative (échelle 0-1), car la
 # base stocke une catégorie texte alors que le calcul de seuil exige un nombre : ainsi
@@ -48,7 +48,7 @@ def solids_effect_magnetic(pct_solids, mode, optimum=35.0):
     return 0.0
 
 def magnetic_recovery(stream, threshold, sharpness, mineral_props=None,
-                      pct_solids=35.0, mode="WHIMS_wet"):
+                      pct_solids=35.0, mode="WHIMS_wet", detailed=False):
     """
     Récupération par minéral au concentré magnétique, car c'est le produit qu'attend
     separate() : ainsi on lit la catégorie magnétique de chaque minéral, on la traduit
@@ -64,18 +64,20 @@ def magnetic_recovery(stream, threshold, sharpness, mineral_props=None,
         return SUSCEPTIBILITY[MINERAL_PROPERTIES[mineral]["magnetic"]]
     susceptibilities = {mm: chi_of(mm) for mm in stream.modal}
 
+    # Population de particules (Lot 2, B3) : part liberee a la susceptibilite pure, part non
+    # liberee en particules mixtes 50/50 (moyenne arithmetique massique) avec ses associes MEB,
+    # ou a defaut avec le reste du minerai ; on pondere les CAPTURES, pas les susceptibilites.
     associations = getattr(stream.liberation, "associations", None)
-    recovery = {}
+    recovery, free = {}, {}
     for m in stream.modal:
         chi = susceptibilities[m]
         lib = stream.liberation.degree.get(m, 0.85)
-        # Associations (chemin 2) : la part non liberee prend la susceptibilite de ses
-        # particules mixtes reelles ; sinon fallback historique (tiree vers le diamagnetique).
-        chi_eff = effective_susceptibility_assoc(m, chi, lib, associations, susceptibilities)
-        if chi_eff is None:
-            chi_diamag = SUSCEPTIBILITY["diamagnetique"]
-            chi_eff = lib * chi + (1 - lib) * chi_diamag
-        recovery[m] = magnetic_capture(chi_eff, threshold, sharpness)
+        partners = locked_partners(m, associations, stream.modal,
+                                   lambda x: susceptibilities.get(x, 0.0))
+        free[m] = magnetic_capture(chi, threshold, sharpness)
+        recovery[m] = population_recovery(
+            lib, free[m], partners,
+            lambda chi_b: magnetic_capture(mixed_susceptibility(chi, chi_b), threshold, sharpness))
 
     # Entrainement mecanique (% solides eleve, voie humide) : une pulpe dense emporte la gangue
     # non magnetique dans le concentre, car elle n'est pas assez dispersee : ainsi on ajoute une
@@ -84,8 +86,9 @@ def magnetic_recovery(stream, threshold, sharpness, mineral_props=None,
     if entrainment > 0:
         for m in recovery:
             recovery[m] = recovery[m] + entrainment * (1.0 - recovery[m])
+            free[m] = free[m] + entrainment * (1.0 - free[m])
 
-    return recovery
+    return (recovery, free) if detailed else recovery
 
 
 def magnetic_cutpoint(unit):

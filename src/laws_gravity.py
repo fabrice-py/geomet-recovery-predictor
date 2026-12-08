@@ -9,7 +9,8 @@ machine, produit la récupération par minéral qu'attend la machinerie separate
 import math
 
 from mineral_properties import get_densities
-from liberation_physics import effective_density_assoc
+from liberation_physics import (mixed_density, locked_partners, others_density,
+                                population_recovery)
 from gold import components as au_components
 RHO_WATER = 1.0
 
@@ -50,7 +51,7 @@ def solids_effect_gravity(pct_solids, optimum=22.0):
         return 1.0 + 0.020 * ecart       # dense : Ep monte plus vite
     return 1.0 + 0.010 * abs(ecart)      # dilue : Ep monte doucement
 
-def gravity_recovery(stream, d50, ep, densities=None):
+def gravity_recovery(stream, d50, ep, densities=None, detailed=False):
     """
     Récupération par minéral pour un concentrateur gravimétrique, car c'est le produit
     final qu'attend separate() : ainsi on calcule, pour chaque minéral, sa densité
@@ -71,24 +72,22 @@ def gravity_recovery(stream, d50, ep, densities=None):
         for m, props in densities.items():
             merged[m] = props["density"] if isinstance(props, dict) else props
         densities = merged
-    # Densité moyenne du solide, car elle sert de point d'attraction pour les particules
-    # mal libérées : ainsi on la calcule sur la minéralogie réelle du flux.
-    w = {m: stream.modal[m] / 100.0 for m in stream.modal}
-    mean_density = sum(w[m] * densities[m] for m in w)
-
-    # Associations minerales (chemin 2) : la fraction non liberee est accolee a des mineraux
-    # specifiques (donnee MEB). Si un mineral a des associations, sa densite effective en tient
-    # compte (particules mixtes) ; sinon, fallback sur la formule historique (moyenne du minerai).
+    # Population de particules (Lot 2, B3) : la part liberee a la densite du mineral pur, la part
+    # non liberee forme des particules mixtes (50/50 en masse, densite harmonique) avec ses
+    # associes MEB, ou a defaut avec le reste du minerai ; on applique la courbe de partage a
+    # chaque type de particule et l'on pondere les recuperations.
     associations = getattr(stream.liberation, "associations", None)
-    recovery = {}
+    recovery, free = {}, {}
     for m in stream.modal:
         lib = stream.liberation.degree.get(m, 1.0)
-        rho_eff = effective_density_assoc(m, densities[m], lib, mean_density,
-                                          associations, densities)
-        if rho_eff is None:   # pas d'association pour ce mineral -> comportement actuel
-            rho_eff = effective_density(densities[m], lib, mean_density)
-        recovery[m] = partition_probability(rho_eff, d50, ep)
-    return recovery
+        rho = densities[m]
+        partners = locked_partners(m, associations, stream.modal,
+                                   lambda x: densities.get(x, 2.65), mean_func=others_density)
+        free[m] = partition_probability(rho, d50, ep)
+        recovery[m] = population_recovery(
+            lib, free[m], partners,
+            lambda rho_b: partition_probability(mixed_density(rho, rho_b), d50, ep))
+    return (recovery, free) if detailed else recovery
 
 def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
     """
@@ -135,7 +134,8 @@ def gold_gravity_recovery(stream, mineral_recovery, unit, d50=None, ep=None):
 
     # Or gangue : densite effective tiree vers la gangue selon la liberation, car un grain
     # d'or mal degage de la silice se comporte comme un composite plus leger.
-    rho_gangue_eff = lib_gangue * rho_gold + (1 - lib_gangue) * rho_gangue
+    # Melange en masse -> densite HARMONIQUE (les volumes s'additionnent), pas arithmetique.
+    rho_gangue_eff = mixed_density(rho_gold, rho_gangue, w_a=lib_gangue)
     p_gangue = partition_probability(rho_gangue_eff, d50, ep)
 
     # Or sulfures : densite effective or/sulfure, mais on la pondere par la recuperation

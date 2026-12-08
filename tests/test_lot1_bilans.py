@@ -152,9 +152,13 @@ def test_mineral_deprime_puis_active_reste_flottable():
     st1 = SeparationUnit("flotation", dict(FLOT, depressed_minerals=["sphalerite"]))
     st2 = SeparationUnit("flotation", dict(FLOT, activated_minerals=["sphalerite"]))
     _, tail = apply_unit(f, st1)
+    rec_stage1 = flotation_recovery(f, st1)["sphalerite"]
     rec_after = flotation_recovery(tail, st2)["sphalerite"]
     rec_fresh = flotation_recovery(f, st2)["sphalerite"]
-    assert rec_after == pytest.approx(rec_fresh, abs=0.01)
+    # Legerement sous la valeur fraiche (l'etage deprime a quand meme preleve les meilleures
+    # particules), mais loin d'etre "non flottable" comme le refus de l'etage 1 le laisserait croire.
+    assert rec_after > 0.95 * rec_fresh
+    assert rec_after > 3 * rec_stage1
 
 
 def test_courbe_cinetique_coherente_avec_la_separation():
@@ -173,6 +177,7 @@ def test_broyage_sec_plus_grossier_que_humide():
     def p80(mode):
         g = generate_feed("iron_flotation", 1, seed=1)[0]
         apply_p80(g, 1000)
+        g.pct_solids_mass = 96.0   # minerai concasse : le broyeur humide le dilue a 75 %
         grind_stream(g, 13, 10, mode=mode, pct_solids=75)
         return g.p80_um
     assert p80("sec") > p80("humide")

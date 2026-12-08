@@ -142,23 +142,13 @@ def parse_associations(text):
 # ============================ FONCTIONS PARTAGEES ============================
 def apply_unit_ui(stream, unit, prop_lookup=None, assay_func=None,
                   direct_d50=None, direct_ep=None):
-    if unit.unit_type in ("shaking_table", "spiral", "falcon"):
-        # Coupure imposee si fournie, sinon calculee depuis les reglages machine.
-        if direct_d50 is not None:
-            d50, ep = direct_d50, direct_ep
-        else:
-            d50, ep = gravity_cutpoint(unit)
-        reco = gravity_recovery(stream, d50, ep, densities=prop_lookup)
-        au = gold_gravity_recovery(stream, reco, unit, d50=d50, ep=ep)
-        return separate(stream, reco, gold_recovery=au, assay_func=assay_func)
-    elif unit.unit_type == "magnetic":
-        thr, sharp = magnetic_cutpoint(unit)
-        reco = magnetic_recovery(stream, thr, sharp, mineral_props=prop_lookup)
-        return separate(stream, reco, assay_func=assay_func)
-    else:
-        reco = flotation_recovery(stream, unit, mineral_props=prop_lookup)
-        au = gold_flotation_recovery(stream, reco, unit)
-        return separate(stream, reco, gold_recovery=au, assay_func=assay_func)
+    """Separation pour l'interface : delegue a apply_unit (meme physique que les circuits :
+    population de particules, etat de flottabilite, bilan eau), avec la coupure gravimetrique
+    imposee si l'utilisateur l'a fixee directement."""
+    from circuit import apply_unit
+    cut = (direct_d50, direct_ep) if direct_d50 is not None else None
+    return apply_unit(stream, unit, prop_lookup=prop_lookup, assay_func=assay_func,
+                      cut_override=cut)
 
 
 def parse_minerals(cell):
@@ -295,6 +285,12 @@ def plot_psd(grid, psd, p80, mode, lang):
 st.sidebar.header(t("ore_header", lang))
 feed_tph = st.sidebar.number_input(t("feed_rate", lang),
                                    min_value=1.0, max_value=10000.0, value=100.0, step=10.0)
+# % solides de l'alimentation (bilan eau, Lot 2) : une pulpe d'usine est a ~30-40 %, un minerai
+# concasse qui alimente un broyeur a ~95-97 %. Les appareils diluent jusqu'a leur consigne mais
+# ne peuvent pas epaissir : une alimentation trop diluee les fait travailler a sa densite reelle.
+feed_pct_solids = st.sidebar.number_input(t("feed_pct_solids", lang), min_value=5.0,
+                                          max_value=100.0, value=35.0, step=5.0,
+                                          help=t("feed_pct_solids_help", lang))
 mode_minerai = st.sidebar.radio(
     t("mode", lang),
     [t("mode_profile", lang), t("mode_base", lang), t("mode_custom", lang)])
@@ -1189,6 +1185,7 @@ def build_feed():
             # Recalcule liberation ET distribution de l'or selon le P80 du curseur.
            apply_p80(feed, p80)
         apply_meb_liberation(feed)
+        feed.pct_solids_mass = feed_pct_solids
         return feed, prop_lookup, assay_func
     if custom_modal is not None:
         total = sum(custom_modal.values())
@@ -1201,6 +1198,7 @@ def build_feed():
         feed = Stream(name="minerai_base", solids_tph=feed_tph, modal=modal,
                       liberation=lib, p80_um=p80, assays=assays)
         apply_meb_liberation(feed)
+        feed.pct_solids_mass = feed_pct_solids
         return feed, prop_lookup, assay_func
     props = custom_props.copy()
     props = props[props["mineral"].astype(str).str.strip() != ""]
@@ -1237,6 +1235,7 @@ def build_feed():
     lib = LiberationState(degree={m: liberation_from_p80(p80, st.session_state["grid"]) for m in modal})
     feed = Stream(name="minerai_custom", solids_tph=feed_tph, modal=modal,
                   liberation=lib, p80_um=p80, assays=assays)
+    feed.pct_solids_mass = feed_pct_solids
     return feed, prop_lookup, caf
 def afficher_bloc_rapport(lang):
     """Affiche le bloc de generation du rapport PDF (selecteurs format/langue, boutons Generer /
@@ -1407,7 +1406,8 @@ if st.session_state.get("has_result"):
                     st.write(t("mill_result", lang,
                                p_in=round(feed_in.p80_um, 1),
                                p_out=round(ground.p80_um, 1),
-                               e=s["settings"].get("energy_kwht", 0),
+                               e=round(getattr(ground, "specific_energy_kwht",
+                                               s["settings"].get("energy_kwht", 0)), 2),
                                wi=s["settings"].get("work_index", 0)))
                     # Granulometrie apres broyage
                     view_m = st.radio(t("psd_view", lang),
@@ -1713,11 +1713,14 @@ if st.session_state.get("has_result"):
                          comblement_u=settings.get("comblement_u", 1.0),
                          modele=settings.get("modele_broyage", "bond"),
                          ball_distribution=settings.get("ball_distribution"),
-                         materiau=mat_s)
+                         materiau=mat_s,
+                         energy_mode=settings.get("energy_mode", "energie_specifique"),
+                         power_kw=settings.get("power_kw"))
             st.subheader(t("performance", lang, el=element))
             st.write(t("mill_result", lang, p_in=round(feed.p80_um, 1),
                        p_out=round(ground.p80_um, 1),
-                       e=settings.get("energy_kwht", 0), wi=wi_eff))
+                       e=round(getattr(ground, "specific_energy_kwht",
+                                       settings.get("energy_kwht", 0)), 2), wi=wi_eff))
             view_s = st.radio(t("psd_view", lang),
                               [t("psd_view_freq", lang), t("psd_view_cum", lang)],
                               horizontal=True, key="psdview_simple_mill")
