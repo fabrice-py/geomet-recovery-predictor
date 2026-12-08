@@ -1,11 +1,17 @@
 """
-Classification hydraulique (hydrocyclone), car un cyclone ne trie pas par densite ni par
-magnetisme mais par TAILLE : ainsi un flux entre et ressort en deux (overflow fin,
-underflow grossier), chaque classe granulometrique etant partagee selon sa taille vs le
-d50 de coupure. C'est le premier separateur qui exploite reellement la PSD.
+Classification hydraulique (hydrocyclone) : un flux est partage en overflow (fin) et underflow
+(grossier) selon la TAILLE et la DENSITE de chaque particule, par mineral et par classe
+granulometrique (effet de densite, court-circuit lie a l'eau : voir classify_stream).
 
-Version initiale : partage par taille PURE (la mineralogie ne joue pas encore). Raffinements
-prevus : effet de densite (les denses vont a l'underflow meme fins), apex et vortex finder.
+d50 de coupure corrige (d50c) : correlation de Plitt (1976) sous la forme standard reprise dans
+AMIT 145 (University of Alaska Fairbanks), en unites metriques :
+    d50c (um) = 11.93 * Dc^0.66 / ( P^0.28 * (rho_p - 1)^0.5 ) * exp(f(CV))
+    f(CV) = -0.301 + 0.0945 CV - 0.00356 CV^2 + 0.0000684 CV^3
+Dc : diametre du cyclone (cm) ; P : pression d'alimentation (kPa) ; rho_p : densite de la
+particule (g/cm3) ; CV : concentration VOLUMIQUE de solides de l'alimentation (%).
+La correlation s'applique telle quelle (aucune normalisation) : la constante 11.93 est celle
+publiee, le terme de densite s'applique a chaque type de particule, le terme CV a la densite
+de pulpe effective. Precision typique de Plitt : +/- 20-30 % face aux mesures.
 """
 import copy
 
@@ -13,56 +19,53 @@ import numpy as np
 from size_classes import class_representative_sizes, p80_from_psd, DEFAULT_GRID_UM
 
 
-# Valeurs calees sur la correlation de Plitt (1976) : les exposants retrouvés par le module de
-# calibration correspondent aux valeurs publiees (diametre 0.66, pression 0.28), car ta forme de
-# modele est structurellement celle de Plitt : ainsi le cyclone est desormais fidele au standard.
-# K = 13.27 cale a rho_s=2.65, CV=10% (absorbe le terme densite/CV de Plitt a ces conditions).
-CYCLONE_K = 13.27       # echelle globale du d50 (Plitt : 11.93 * terme densite/CV)
-CYCLONE_EXP_D = 0.66    # exposant du diametre (Plitt 1976)
-CYCLONE_EXP_P = 0.28    # exposant de la pression (Plitt 1976)
+CYCLONE_K = 11.93       # constante publiee (Plitt 1976 / AMIT 145, unites metriques)
+CYCLONE_EXP_D = 0.66    # exposant du diametre
+CYCLONE_EXP_P = 0.28    # exposant de la pression
+RHO_REF = 2.65          # densite de reference pour le d50 affiche (silice)
+CV_MAX = 40.0           # au-dela, le cyclone "rope" : le polynome sort de son domaine
 
 
-def cyclone_cutpoint(diameter_cm, pressure_kpa, sharpness=3.0, pct_solids=50.0):
+def cv_from_mass(pct_solids, rho_s=RHO_REF):
+    """Concentration volumique de solides (%) a partir du % solides massique."""
+    pct = min(max(float(pct_solids), 0.0), 99.9)
+    v_s = pct / rho_s
+    return 100.0 * v_s / (v_s + (100.0 - pct))
+
+
+def mass_from_cv(cv, rho_s=RHO_REF):
+    """% solides massique a partir de la concentration volumique (%)."""
+    m_s = cv * rho_s
+    return 100.0 * m_s / (m_s + (100.0 - cv))
+
+
+def solids_effect_cyclone(pct_solids, rho_s=RHO_REF):
+    """Terme de concentration de Plitt, exp(f(CV)), ABSOLU (non normalise) : une pulpe dense
+    gene la classification et grossit le d50. CV est borne a CV_MAX (roping au-dela)."""
+    cv = min(cv_from_mass(pct_solids, rho_s), CV_MAX)
+    return float(np.exp(-0.301 + 0.0945 * cv - 0.00356 * cv ** 2 + 0.0000684 * cv ** 3))
+
+
+def d50_for_density(d50_ref, rho_p, rho_ref=RHO_REF):
+    """d50 d'un type de particule de densite rho_p, a partir du d50 de reference (silice) :
+    Plitt, d50 ~ (rho_p - 1)^-0.5 ; une particule dense coupe plus fin."""
+    return d50_ref * np.sqrt((rho_ref - 1.0) / max(rho_p - 1.0, 0.05))
+
+
+def cyclone_cutpoint(diameter_cm, pressure_kpa, sharpness=3.0, pct_solids=50.0, rho_s=RHO_REF):
     """
-    d50 de coupure (um) d'un hydrocyclone, car l'utilisateur regle un diametre et une
-    pression, pas un d50 : ainsi une correlation simplifiee (type Plitt) donne d50 ~
-    Dc^0.5 / P^0.25 -> gros cyclone coupe grossier, forte pression coupe fin.
-    Le % solides decale le d50 (pulpe dense -> classification genee -> d50 plus grossier).
+    d50 corrige (um) d'un hydrocyclone pour des particules de SILICE (rho 2.65), avec la
+    correlation de Plitt complete (voir l'en-tete du module) : gros cyclone -> coupe grossiere,
+    forte pression -> coupe fine, pulpe dense -> coupe grossiere. pct_solids est le % solides
+    massique de l'alimentation et rho_s la densite moyenne de ses solides (conversion en CV).
+    Le d50 d'une particule d'une autre densite s'obtient par d50_for_density.
     Retour : (d50_um, sharpness).
     """
     dc = max(float(diameter_cm), 1.0)
     p = max(float(pressure_kpa), 1.0)
-    # Correlation type Plitt avec constantes de module (calibrables) : gros cyclone coupe
-    # grossier (exposant diametre), forte pression coupe fin (exposant pression negatif).
-    d50 = CYCLONE_K * (dc ** CYCLONE_EXP_D) / (p ** CYCLONE_EXP_P)
-    d50 *= solids_effect_cyclone(pct_solids)   # decalage du a la densite de pulpe
+    d50 = (CYCLONE_K * dc ** CYCLONE_EXP_D / (p ** CYCLONE_EXP_P * (RHO_REF - 1.0) ** 0.5)
+           * solids_effect_cyclone(pct_solids, rho_s))
     return round(d50, 2), sharpness
-
-def solids_effect_cyclone(pct_solids, reference=50.0, rho_s=2.65):
-    """Effet du % solides sur le d50 d'un hydrocyclone, via le POLYNOME de Plitt (1976), car une
-    pulpe dense gene la classification (viscosite -> le d50 grossit ; au-dela d'un seuil le
-    cyclone rope et ne classe plus) : ainsi on reproduit la vraie forme de Plitt, non lineaire,
-    qui s'incurve fortement a haute densite. Plitt travaille en concentration VOLUMIQUE CV ; on
-    convertit donc le % solides massique via rho_s. Le facteur est NORMALISE a 1.0 a la reference
-    (50% masse) et PLAFONNE a 3.0, car au-dela le polynome explose vers des valeurs absurdes
-    (hors domaine de validite) alors que physiquement le cyclone est simplement bouche/rope.
-    reference = % solides massique ou le d50 nominal s'applique."""
-    def _cv(pct_mass):
-        # Fraction volumique solide (%) a partir du % massique, car Plitt raisonne en volume :
-        # v_solide / (v_solide + v_eau), avec rho_eau = 1.0.
-        v_solide = pct_mass / rho_s
-        v_eau = (100.0 - pct_mass) / 1.0
-        return 100.0 * v_solide / (v_solide + v_eau)
-
-    def _poly(cv):
-        # Polynome exponentiel de Plitt (1976) : effet de la concentration volumique sur le d50.
-        return np.exp(-0.301 + 0.0945 * cv - 0.00356 * cv ** 2 + 0.0000684 * cv ** 3)
-
-    cv = _cv(pct_solids)
-    cv_ref = _cv(reference)
-    facteur = _poly(cv) / _poly(cv_ref)   # normalise a 1.0 a la reference
-    # Plafond : au-dela, le cyclone rope (classification effondree), le polynome n'est plus valide.
-    return float(min(facteur, 3.0))
 
 def cyclone_partition(size_um, d50, sharpness):
     """Probabilite qu'une particule de taille donnee parte a l'UNDERFLOW (grossier), car la
@@ -78,9 +81,8 @@ def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
     """
     Partage un flux en overflow (fin) + underflow (grossier), PAR MINERAL ET PAR CLASSE
     granulometrique (Lot 3, B4) :
-    - effet de densite : chaque type de particule a son propre d50,
-      d50_p = d50 * sqrt((rho_s - 1) / (rho_p - 1)) (Plitt : d50 ~ (rho - 1)^-0.5), rho_s etant
-      la densite du solide d'alimentation ; les mineraux denses coupent plus fin et partent
+    - effet de densite : chaque type de particule a son propre d50 (Plitt, d50 ~ (rho_p - 1)^-0.5,
+      d50_for_density) ; les mineraux denses coupent plus fin et partent
       davantage a la sousverse (sur-broyage classique des denses en circuit ferme) ; les
       particules mixtes prennent leur densite de melange ;
     - court-circuit : une fraction Rf de chaque classe suit l'eau vers la sousverse sans etre
@@ -103,17 +105,20 @@ def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
         stream.size_grid = list(grid)
     stream, added, pct_eff = condition_feed(stream, pct_solids)
     sizes = tx.stream_sizes(stream)
-    d50, sharp = cyclone_cutpoint(diameter_cm, pressure_kpa, sharpness, pct_solids=pct_eff)
 
     def dens(m):
         if prop_lookup and m in prop_lookup:
             return float(prop_lookup[m].get("density", 2.65))
         return float(MINERAL_PROPERTIES.get(m, {}).get("density", 2.65))
     rho_s = 1.0 / sum(stream.modal[m] / 100.0 / dens(m) for m in stream.modal if stream.modal[m] > 0)
+    # d50 de reference (silice) a la densite de pulpe effective, CV calcule avec la densite
+    # reelle des solides ; chaque type de particule prend ensuite son propre d50.
+    d50, sharp = cyclone_cutpoint(diameter_cm, pressure_kpa, sharpness, pct_solids=pct_eff,
+                                  rho_s=rho_s)
     associations = stream.liberation.associations
 
     def pc(rho):
-        d50_p = d50 * np.sqrt((rho_s - 1.0) / max(rho - 1.0, 0.05))
+        d50_p = d50_for_density(d50, rho)
         return sizes ** sharp / (sizes ** sharp + d50_p ** sharp)
 
     pc_free, pc_tot = {}, {}
@@ -148,7 +153,7 @@ def classify_stream(stream, diameter_cm, pressure_kpa, grid=None,
         x_au = tx.gold_particle_size(stream)
 
         def p_au(rho):
-            d50_p = d50 * np.sqrt((rho_s - 1.0) / (rho - 1.0))
+            d50_p = d50_for_density(d50, rho)
             return rf + (1 - rf) * x_au ** sharp / (x_au ** sharp + d50_p ** sharp)
         hosts = [h for h in ("pyrite_co", "arsenopyrite") if stream.modal.get(h, 0) > 0]
         host_rec = (sum(tx.overall(stream, h, rec[h]) * stream.modal[h] for h in hosts)

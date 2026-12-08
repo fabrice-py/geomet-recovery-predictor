@@ -385,4 +385,6 @@ Environnement conda isolé : `geomet-recovery`.
 - **Limites connues** :
   - l'or n'a pas de dimension granulométrique (grains libres de taille type 40 µm) ;
   - le mode Bond donne la même PSD à tous les minéraux ;
-  - la constante d'échelle du d50 du cyclone reste à valider sur mesures.
+  - le d50 du cyclone suit la corrélation de Plitt complète (constante publiée 11,93, terme
+    de densité par particule, terme CV absolu) ; précision typique ±20–30 %, à valider sur
+    mesures.

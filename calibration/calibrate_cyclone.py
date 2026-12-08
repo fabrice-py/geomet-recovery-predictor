@@ -28,9 +28,9 @@ def charger_csv(chemin):
 def _simuler_avec(donnees, k, exp_d, exp_p):
     """Fait tourner cyclone_cutpoint avec un jeu de constantes donne, en les posant
     temporairement dans le module, car l'optimiseur explore differentes valeurs : ainsi on
-    sauvegarde/restaure. Renvoie la liste des ecarts relatifs (%). On appelle a pct_solids=50
-    (reference de solids_effect_cyclone -> facteur 1) pour ISOLER diametre et pression, car le
-    CSV Plitt est genere a CV fixe (l'effet %solides est traite a part)."""
+    sauvegarde/restaure. Renvoie la liste des ecarts relatifs (%). Chaque point est simule AUX
+    CONDITIONS DU CSV (CV et densite des solides convertis en % solides massique), car le
+    modele applique desormais la correlation complete, sans normalisation."""
     k0, d0, p0 = cl.CYCLONE_K, cl.CYCLONE_EXP_D, cl.CYCLONE_EXP_P
     try:
         cl.CYCLONE_K, cl.CYCLONE_EXP_D, cl.CYCLONE_EXP_P = k, exp_d, exp_p
@@ -39,7 +39,9 @@ def _simuler_avec(donnees, k, exp_d, exp_p):
             dc = float(row["diameter_cm"])
             pr = float(row["pressure_kpa"])
             d50_ref = float(row["d50_um"])
-            d50_mod, _ = cl.cyclone_cutpoint(dc, pr, pct_solids=50.0)
+            rho = float(row["rho_s"])
+            pct = cl.mass_from_cv(float(row["CV_pct"]), rho)
+            d50_mod, _ = cl.cyclone_cutpoint(dc, pr, pct_solids=pct, rho_s=rho)
             ecarts.append((d50_mod - d50_ref) / d50_ref * 100.0)
         return ecarts
     finally:
@@ -63,7 +65,7 @@ def calibrer(chemin_csv):
     def cout(params):
         return _rmse(_simuler_avec(donnees, *params))
 
-    # Bornes : K (5-30, echelle Plitt plus basse que 45), exp_D (0.3-1.0), exp_P (0.1-0.5).
+    # Bornes : K (5-30, la constante publiee 11.93 doit etre retrouvee), exp_D (0.3-1.0), exp_P (0.1-0.5).
     bornes = [(5.0, 30.0), (0.3, 1.0), (0.1, 0.5)]
     res = differential_evolution(cout, bornes, maxiter=40, popsize=15, seed=42,
                                  tol=0.01, polish=True)
@@ -75,7 +77,7 @@ def calibrer(chemin_csv):
     print(f"RMSE apres : {res.fun:.1f}%")
     print()
     print("Constantes calees :")
-    print(f"  CYCLONE_K     : {k_o:.2f}   (depart {x0[0]})")
+    print(f"  CYCLONE_K     : {k_o:.2f}   (depart {x0[0]} ; Plitt/AMIT publie 11.93)")
     print(f"  CYCLONE_EXP_D : {d_o:.3f}   (depart {x0[1]} ; Plitt publie 0.66)")
     print(f"  CYCLONE_EXP_P : {p_o:.3f}   (depart {x0[2]} ; Plitt publie 0.28)")
     print()
