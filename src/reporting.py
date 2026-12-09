@@ -154,16 +154,16 @@ REPORT_TEXT = {
     "eq_teneur_conc": {"fr": "teneur du concentré", "en": "concentrate grade"},
     "eq_puissance_tot": {"fr": "Puissance de broyage installée (somme)",
                          "en": "Total grinding power draw"},
-    "cc_ligne": {"fr": "Charge circulante — flux {n} ({de} → {vers}) : {tph} t/h, soit {pct} % "
+    "cc_ligne": {"fr": "Charge circulante flux {n} ({de} → {vers}) : {tph} t/h, soit {pct} % "
                        "de l'alimentation fraîche.",
-                 "en": "Circulating load — stream {n} ({de} → {vers}): {tph} t/h, i.e. {pct} % "
+                 "en": "Circulating load stream {n} ({de} → {vers}): {tph} t/h, i.e. {pct} % "
                        "of fresh feed."},
     "cc_statut": {"fr": "Bouclage du circuit : {statut} ({n} itérations).",
                   "en": "Circuit closure: {statut} ({n} iterations)."},
     "cc_converged": {"fr": "convergé", "en": "converged"},
-    "cc_diverged": {"fr": "divergent — chiffres non fiables", "en": "diverged — figures unreliable"},
-    "cc_too_high": {"fr": "charge circulante trop élevée — chiffres non fiables",
-                    "en": "circulating load too high — figures unreliable"},
+    "cc_diverged": {"fr": "divergent, chiffres non fiables", "en": "diverged, figures unreliable"},
+    "cc_too_high": {"fr": "charge circulante trop élevée, chiffres non fiables",
+                    "en": "circulating load too high, figures unreliable"},
     "cc_max_iter": {"fr": "non convergé (itérations maximales atteintes)",
                     "en": "not converged (iteration limit reached)"},
 }
