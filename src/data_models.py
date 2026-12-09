@@ -69,6 +69,9 @@ class Stream:
 
     # --- granulometrie par mineral (Lot 3) ---
     size_grid: Optional[list] = None          # bornes de tamis de la PSD (um, decroissantes)
+    au_grain_um: Optional[float] = None       # taille typique des grains d'or natif (um) : pilote
+                                              # leur liberation et leur comportement (gravite,
+                                              # flottation, cyclone). None = valeur type (40 um).
     mineral_psd: Optional[dict] = None        # {mineral: np.ndarray} distribution granulometrique
                                               # PROPRE a chaque mineral (somme 1). None = tous
                                               # les mineraux suivent psd_curve (alimentation).

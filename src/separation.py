@@ -245,6 +245,7 @@ def separate(stream, recovery_by_mineral, gold_recovery=None,
             profile_name=stream.profile_name,
             size_grid=stream.size_grid,
             mineral_psd=mpsd,
+            au_grain_um=stream.au_grain_um,
         )
         if has_classes and total > 1e-12:
             from size_classes import p80_from_psd

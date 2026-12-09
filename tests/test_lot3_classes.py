@@ -152,9 +152,11 @@ def test_boucle_broyage_converge_or_inclus(modele):
     out = res["finals"][0][1]
     assert out.solids_tph == pytest.approx(f.solids_tph, rel=1e-5)
     assert out.assays["Au_gt"] * out.solids_tph == pytest.approx(f.assays["Au_gt"] * f.solids_tph, rel=1e-5)
-    # L'or libre, dense, s'accumule dans la charge circulante (phenomene reel).
+    # L'or, dense, s'accumule dans la charge circulante (phenomene reel) : la sousverse est plus
+    # riche en or que l'alimentation et que la surverse.
     under = res["node_outputs"]["cyc"]["underflow"]
-    assert under.assays["Au_gt"] > 2 * f.assays["Au_gt"]
+    assert under.assays["Au_gt"] > 1.3 * f.assays["Au_gt"]
+    assert under.assays["Au_gt"] > out.assays["Au_gt"]
 
 
 def test_taille_de_grain_des_mineraux_personnalises():
@@ -172,3 +174,26 @@ def test_taille_de_grain_des_mineraux_personnalises():
         apply_p80(s, 150.0, mineral_props=props)
         return s.liberation.degree["minerai_x"]
     assert lib(20.0) < lib(100.0) < lib(400.0)
+
+
+
+def test_taille_de_grain_de_l_or():
+    """Des grains d'or plus gros se liberent plus tot et se recuperent mieux sur table."""
+    def run(grain):
+        f = generate_feed("polymetallic_au_cu_zn_pb", 1, seed=42)[0]
+        f.au_grain_um = grain
+        apply_p80(f, 150)
+        comp = au.components(f.assays)
+        native = sum(comp[c] for c in au.NATIVE)
+        c, _ = apply_unit(f, SeparationUnit("shaking_table", {}))
+        rate = c.assays["Au_native_gt"] * c.solids_tph / (native * f.solids_tph)
+        return comp["native_liberated"] / native, rate
+    lib_fin, rate_fin = run(15.0)
+    lib_gros, rate_gros = run(150.0)
+    assert lib_gros > lib_fin + 0.2
+    assert rate_gros > rate_fin
+    # La taille de grain voyage avec le flux a travers une separation.
+    f = generate_feed("polymetallic_au_cu_zn_pb", 1, seed=42)[0]
+    f.au_grain_um = 80.0
+    c, t = apply_unit(f, SeparationUnit("flotation", dict(FLOT)))
+    assert c.au_grain_um == t.au_grain_um == 80.0

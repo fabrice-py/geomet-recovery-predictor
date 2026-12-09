@@ -29,6 +29,7 @@ from laws_gravity import gravity_recovery, gravity_cutpoint, gold_gravity_recove
 from laws_magnetic import magnetic_recovery, magnetic_cutpoint
 from laws_flotation import flotation_recovery, gold_flotation_recovery
 from circuit_cu_zn import run_differential_circuit
+from flowsheet_diagram import collect_flowsheet_data, series_flowsheet_data
 from geomet_curves import (performance_row, grade_recovery_simple, grade_recovery_circuit, kinetics_curve, metal_recovery)
 
 
@@ -296,6 +297,7 @@ mode_minerai = st.sidebar.radio(
     [t("mode_profile", lang), t("mode_base", lang), t("mode_custom", lang)])
 
 profile_name = None
+au_grain_um = None
 custom_modal = None
 use_custom_minerals = False
 
@@ -306,6 +308,13 @@ if mode_minerai == t("mode_profile", lang):
     profile_disp = [profile_label(k, lang) for k in profile_keys]
     picked_profile = st.sidebar.selectbox(t("profile", lang), options=profile_disp)
     profile_name = profile_keys[profile_disp.index(picked_profile)]
+    # Taille des grains d'or natif (profils auriferes) : pilote la liberation de l'or et son
+    # comportement en gravite, flottation et cyclone. Valeur type du profil par defaut.
+    if ORE_PROFILES[profile_name].get("gold_bearing"):
+        au_grain_um = st.sidebar.number_input(
+            t("au_grain", lang), min_value=1.0, max_value=2000.0,
+            value=float(ORE_PROFILES[profile_name].get("au_grain_um", 40.0)), step=5.0,
+            help=t("au_grain_help", lang), key=f"au_grain_{profile_name}")
 
 elif mode_minerai == t("mode_base", lang):
     st.sidebar.markdown("**" + t("compose_base", lang) + "**")
@@ -1202,6 +1211,8 @@ def build_feed():
     assay_func = None
     if profile_name is not None:
         feed = generate_feed(profile_name, n_samples=1, seed=42, feed_tph=feed_tph, grid=st.session_state["grid"])[0]
+        if au_grain_um is not None:
+            feed.au_grain_um = float(au_grain_um)   # repris par apply_p80 pour l'or
         if st.session_state.get("psd_manual_active") and st.session_state.get("psd_manual_curve"):
             # PSD imposee par l'utilisateur : on l'applique, on en derive le P80, puis on
             # recalcule liberation et or sur ce P80 effectif (coherence PSD -> P80 -> modele).
@@ -1718,6 +1729,11 @@ if st.session_state.get("has_result"):
                                "perf_globale": perf_globale,
                                "bilan_matiere": bilan_matiere,
                                "bilan_croise": bilan_croise},
+            # Flowsheet du rapport : schema, tableau des flux, grandeurs des equipements et
+            # charge circulante, lus sur le circuit RESOLU (boucles comprises).
+            "flowsheet": collect_flowsheet_data(
+                stages, result["flowsheet"]["connections"], node_outputs, stage_feeds, feed,
+                circulating=circ),
         }
         st.session_state["donnees_rapport"] = donnees_rapport
         afficher_bloc_rapport(lang)
@@ -1774,6 +1790,9 @@ if st.session_state.get("has_result"):
                                          "p80_out": round(ground.p80_um, 1)},
                             "courbes": {"psd_out": list(ground.psd_curve),
                                         "p80_out": round(ground.p80_um, 1)}}],
+                "flowsheet": series_flowsheet_data(
+                    feed, [{"name": "S1", "unit_type": "ball_mill", "settings": dict(settings)}],
+                    {"S1": {"out": ground}}, {"S1": feed}),
             }
             st.markdown("---")
             afficher_bloc_rapport(lang)
@@ -1812,6 +1831,10 @@ if st.session_state.get("has_result"):
                                          "p80_over": round(over.p80_um, 1),
                                          "p80_under": round(under.p80_um, 1)},
                             "courbes": {"d50": d50_s, "sharpness": sharp_s}}],
+                "flowsheet": series_flowsheet_data(
+                    feed, [{"name": "S1", "unit_type": "hydrocyclone",
+                            "settings": dict(settings)}],
+                    {"S1": {"overflow": over, "underflow": under}}, {"S1": feed}),
             }
             st.markdown("---")
             afficher_bloc_rapport(lang)
@@ -1849,6 +1872,10 @@ if st.session_state.get("has_result"):
                  "masse": _rr.get("masse_tph", "-"), "recup_masse": _rr.get("recup_massique_%", "-"),
                  "teneur": _rr.get(f"teneur_{element}_{_u}", "-"), "unite": _u,
                  "recup_metal": _rr.get(f"recup_metal_{element}_%", "-")}]},
+            "flowsheet": series_flowsheet_data(
+                feed, [{"name": "S1", "unit_type": unit_type, "settings": dict(settings),
+                        "metal": element}],
+                {"S1": {"concentre": conc, "rejet": rejet}}, {"S1": feed}),
         }
 
         st.markdown("---")
@@ -1976,6 +2003,17 @@ if st.session_state.get("has_result"):
                 "nom": name, "voie": "flotation",
                 "reglages": {k: v for k, v in cfg.items() if k != "name"},
                 "resultat": {"type": "concentre_diff"}})
+        # Flowsheet differentiel : etages de flottation en serie, le rejet de chacun alimente le
+        # suivant (son rejet = l'alimentation de l'etage suivant, ou le rejet final).
+        _noms_diff = [c["name"] for c in stage_configs]
+        _fs_stages_diff = [{"name": c["name"], "unit_type": "flotation",
+                            "settings": {k: v for k, v in c.items() if k != "name"}}
+                           for c in stage_configs]
+        _sf = result.get("stage_feeds", {})
+        _fs_outs_diff = {}
+        for _i, _n in enumerate(_noms_diff):
+            _rej = _sf.get(_noms_diff[_i + 1]) if _i + 1 < len(_noms_diff) else tail
+            _fs_outs_diff[_n] = {"concentre": concentrates.get(_n), "rejet": _rej}
         bilan_croise = {"flux_labels": labels_flux, "lignes": []}
         for m in metaux_suivis:
             ligne = {"metal": m, "valeurs": [], "total": 0.0}
@@ -2014,6 +2052,8 @@ if st.session_state.get("has_result"):
             "perf_polymetal": {"lignes": [], "rejet_final_multimetal": rejet_final_multi,
                                "perf_globale": [], "bilan_matiere": bilan_matiere,
                                "bilan_croise": bilan_croise},
+            "flowsheet": series_flowsheet_data(feed, _fs_stages_diff, _fs_outs_diff,
+                                               result.get("stage_feeds", {})),
         }
         afficher_bloc_rapport(lang)
 
