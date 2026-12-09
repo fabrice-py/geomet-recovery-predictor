@@ -12,7 +12,7 @@ from reportlab.lib.units import cm
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.platypus import (SimpleDocTemplate, Paragraph, Spacer, Table,
-                                TableStyle, Image)
+                                TableStyle, Image, KeepTogether)
 from i18n import param_label, option_label, route_label, profile_label
 
 import matplotlib
@@ -113,6 +113,59 @@ REPORT_TEXT = {
     "bc_rejet_final": {"fr": "Rejet final", "en": "Final tails"},
     "bc_total": {"fr": "Total", "en": "Total"},
     "lbl_metaux": {"fr": "Métaux suivis", "en": "Tracked metals"},
+    # --- Flowsheet ---
+    "sec_flowsheet": {"fr": "Schéma du circuit (flowsheet)", "en": "Circuit flowsheet"},
+    "fs_legende": {
+        "fr": "Flux numérotés (débit de solides indiqué). Trait plein noir : ligne principale ; "
+              "bleu : produits sortant du circuit ; rouge : rejet final ; tirets orange : "
+              "recirculation, avec la charge circulante (CC) en % de l'alimentation fraîche.",
+        "en": "Numbered streams (solids flow rate shown). Solid black: main line; blue: products "
+              "leaving the circuit; red: final tailings; orange dashes: recycle, with the "
+              "circulating load (CL) as % of fresh feed."},
+    "sec_flux": {"fr": "Tableau des flux", "en": "Stream table"},
+    "fx_no": {"fr": "N°", "en": "No."},
+    "fx_de_vers": {"fr": "De → Vers", "en": "From → To"},
+    "fx_solides": {"fr": "Solides (t/h)", "en": "Solids (t/h)"},
+    "fx_eau": {"fr": "Eau (m³/h)", "en": "Water (m³/h)"},
+    "fx_pct": {"fr": "% solides", "en": "% solids"},
+    "fx_p80": {"fr": "P80 (µm)", "en": "P80 (µm)"},
+    "fx_sortie": {"fr": "Sortie", "en": "Out"},
+    "sec_equip": {"fr": "Caractéristiques des équipements", "en": "Equipment data"},
+    "eq_col_equip": {"fr": "Équipement", "en": "Equipment"},
+    "eq_col_carac": {"fr": "Grandeurs clés", "en": "Key figures"},
+    "eq_debit": {"fr": "Débit traité", "en": "Throughput"},
+    "eq_dont_recirc": {"fr": "recirculation comprise", "en": "incl. recycle"},
+    "eq_puissance": {"fr": "Puissance absorbée", "en": "Power draw"},
+    "eq_energie": {"fr": "Énergie spécifique", "en": "Specific energy"},
+    "eq_wi": {"fr": "Bond Wi", "en": "Bond Wi"},
+    "eq_rr": {"fr": "rapport de réduction", "en": "reduction ratio"},
+    "eq_pct_sol": {"fr": "% solides", "en": "% solids"},
+    "eq_remplissage": {"fr": "remplissage", "en": "filling"},
+    "eq_diam": {"fr": "Diamètre", "en": "Diameter"},
+    "eq_pression": {"fr": "pression", "en": "pressure"},
+    "eq_split": {"fr": "Partage solides vers souverse", "en": "Solids split to underflow"},
+    "eq_split_eau": {"fr": "eau vers souverse", "en": "water to underflow"},
+    "eq_surverse": {"fr": "surverse", "en": "overflow"},
+    "eq_souverse": {"fr": "souverse", "en": "underflow"},
+    "eq_pull": {"fr": "Récupération massique", "en": "Mass pull"},
+    "eq_recup": {"fr": "Récupération", "en": "Recovery"},
+    "eq_vs_etage": {"fr": "vs alimentation de l'étage", "en": "vs stage feed"},
+    "eq_vs_circuit": {"fr": "vs alimentation du circuit", "en": "vs circuit feed"},
+    "eq_teneur_conc": {"fr": "teneur du concentré", "en": "concentrate grade"},
+    "eq_puissance_tot": {"fr": "Puissance de broyage installée (somme)",
+                         "en": "Total grinding power draw"},
+    "cc_ligne": {"fr": "Charge circulante — flux {n} ({de} → {vers}) : {tph} t/h, soit {pct} % "
+                       "de l'alimentation fraîche.",
+                 "en": "Circulating load — stream {n} ({de} → {vers}): {tph} t/h, i.e. {pct} % "
+                       "of fresh feed."},
+    "cc_statut": {"fr": "Bouclage du circuit : {statut} ({n} itérations).",
+                  "en": "Circuit closure: {statut} ({n} iterations)."},
+    "cc_converged": {"fr": "convergé", "en": "converged"},
+    "cc_diverged": {"fr": "divergent — chiffres non fiables", "en": "diverged — figures unreliable"},
+    "cc_too_high": {"fr": "charge circulante trop élevée — chiffres non fiables",
+                    "en": "circulating load too high — figures unreliable"},
+    "cc_max_iter": {"fr": "non convergé (itérations maximales atteintes)",
+                    "en": "not converged (iteration limit reached)"},
 }
 
 def pdf_vers_images(pdf_bytes, zoom=2.0):
@@ -496,6 +549,134 @@ def _section_psd_entree(donnees, styles, lang):
     els.append(Image(img_buf, width=14 * cm, height=7.5 * cm))
     return els
 
+def _fmt(v, nd=1):
+    """Nombre formate (ou '-' si absent), car une grandeur manquante ne doit pas casser le PDF."""
+    if v is None:
+        return "-"
+    try:
+        return f"{float(v):.{nd}f}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def _carac_equipement(node, lang):
+    """Texte des grandeurs cles d'un appareil pour le tableau des equipements (selon son type),
+    car on note sur un flowsheet ce qui dimensionne chaque appareil : puissance et energie du
+    broyeur, coupure et partage du cyclone, rendement des separateurs."""
+    m = node.get("metrics", {})
+    typ = node["type"]
+    r = lambda k: _rt(k, lang)
+    debit = f"{r('eq_debit')} : {_fmt(m.get('feed_tph'))} t/h"
+    if typ == "ball_mill":
+        return "<br/>".join([
+            f"{r('eq_puissance')} : <b>{_fmt(m.get('power_kw'), 0)} kW</b> ; "
+            f"{r('eq_energie')} : {_fmt(m.get('energy_kwht'), 2)} kWh/t",
+            f"{debit} ({r('eq_dont_recirc')}) ; {r('eq_wi')} : {_fmt(m.get('work_index'))} kWh/t",
+            f"P80 : {_fmt(m.get('p80_in'))} → {_fmt(m.get('p80_out'))} µm "
+            f"({r('eq_rr')} {_fmt(m.get('reduction_ratio'))}) ; "
+            f"{r('eq_pct_sol')} : {_fmt(m.get('pct_solids'), 0)} % ; "
+            f"{r('eq_remplissage')} : {_fmt(m.get('filling_pct'), 0)} %",
+        ])
+    if typ == "hydrocyclone":
+        return "<br/>".join([
+            f"d50c : <b>{_fmt(m.get('d50'))} µm</b> ; {r('eq_diam')} : "
+            f"{_fmt(m.get('diameter_cm'), 0)} cm ; {r('eq_pression')} : "
+            f"{_fmt(m.get('pressure_kpa'), 0)} kPa",
+            f"{debit} ; {r('eq_split')} : {_fmt(m.get('split_under_pct'))} % ; "
+            f"{r('eq_split_eau')} : {_fmt(m.get('water_to_under_pct'))} %",
+            f"P80 {r('eq_surverse')} {_fmt(m.get('p80_over'))} µm / {r('eq_souverse')} "
+            f"{_fmt(m.get('p80_under'))} µm",
+        ])
+    lignes = [f"{debit} ; {r('eq_pull')} : {_fmt(m.get('mass_pull_pct'), 2)} %"]
+    if m.get("metal"):
+        metal = m["metal"]
+        lignes.append(
+            f"{r('eq_recup')} {metal} : <b>{_fmt(m.get('recovery_pct'))} %</b> "
+            f"({r('eq_vs_etage')}) ; {_fmt(m.get('recovery_global_pct'))} % "
+            f"({r('eq_vs_circuit')}) ; {r('eq_teneur_conc')} : "
+            f"{_fmt(m.get('grade'), 3)} {m.get('unit', '%')}")
+    return "<br/>".join(lignes)
+
+
+def _section_flowsheet(donnees, styles, lang):
+    """Flowsheet du circuit simule : schema (symboles, flux numerotes, recirculations), tableau
+    des flux et grandeurs cles des equipements, car un rapport de traitement des minerais se lit
+    a partir du schema : ainsi le lecteur suit le chemin de la matiere avant les performances."""
+    fs = donnees.get("flowsheet")
+    if not fs or not fs.get("nodes"):
+        return []
+    from flowsheet_diagram import (draw_flowsheet_png, endpoint_label, FINAL_SINK,
+                                   product_label, final_tail_stream, output_label, node_label)
+    by_id = {n["id"]: n for n in fs["nodes"]}
+    note = ParagraphStyle("note_fs", parent=styles["corps"], fontSize=8, textColor=COULEUR_GRIS,
+                          leading=10)
+    els = [Paragraph(_rt("sec_flowsheet", lang), styles["section"])]
+    buf, ratio = draw_flowsheet_png(fs, lang)
+    larg = 17 * cm
+    haut = larg * ratio
+    if haut > 12 * cm:   # circuit tres haut : on borne la hauteur en gardant les proportions
+        haut = 12 * cm
+        larg = haut / ratio
+    els.append(Image(buf, width=larg, height=haut))
+    els.append(Paragraph(_rt("fs_legende", lang), note))
+
+    # Charge circulante et statut de convergence.
+    for s in fs["streams"]:
+        if s.get("recycle"):
+            els.append(Paragraph(_rt("cc_ligne", lang).format(
+                n=s["num"], de=endpoint_label(s["src"], by_id, lang),
+                vers=endpoint_label(s["dst"], by_id, lang), tph=_fmt(s["tph"]),
+                pct=_fmt(s.get("cl_pct"), 0)), styles["corps"]))
+    circ = fs.get("circulating")
+    if circ:
+        statut = _rt({"converged": "cc_converged", "diverged": "cc_diverged",
+                      "circulating_load_too_high": "cc_too_high"}.get(circ.get("status"),
+                                                                       "cc_max_iter"), lang)
+        els.append(Paragraph(_rt("cc_statut", lang).format(statut=statut, n=circ.get("n_iter", "-")),
+                             styles["corps"]))
+    mills = [n for n in fs["nodes"] if n["type"] == "ball_mill"]
+    if len(mills) > 1:
+        tot = sum(n["metrics"].get("power_kw") or 0 for n in mills)
+        els.append(Paragraph(f"{_rt('eq_puissance_tot', lang)} : <b>{tot:.0f} kW</b>",
+                             styles["corps"]))
+
+    # Tableau des flux.
+    titre_fx = Paragraph(_rt("sec_flux", lang), styles["section"])
+    tail_num = final_tail_stream(fs)
+    entete = [_rt(k, lang) for k in ("fx_no", "fx_de_vers", "fx_solides", "fx_eau", "fx_pct",
+                                       "fx_p80")]
+    lignes = [entete]
+    petit = ParagraphStyle("fx", parent=styles["corps"], fontSize=8, leading=10, spaceAfter=0)
+    for s in fs["streams"]:
+        de = endpoint_label(s["src"], by_id, lang)
+        sortie = output_label(s["src_out"], lang) if s["src"] != "FEED" else ""
+        if sortie:
+            de = f"{de} ({sortie})"
+        if s["dst"] == FINAL_SINK:
+            vers = (product_label(s, by_id, lang, is_final_tail=(s["num"] == tail_num))
+                    .replace("\n", " "))
+        else:
+            vers = endpoint_label(s["dst"], by_id, lang)
+        lignes.append([str(s["num"]), Paragraph(f"{de} → {vers}", petit), _fmt(s["tph"]),
+                       _fmt(s.get("water")), _fmt(s.get("pct_solids")), _fmt(s.get("p80"))])
+    t = Table(lignes, colWidths=[1 * cm, 6.4 * cm, 2.3 * cm, 2.4 * cm, 2 * cm, 1.9 * cm],
+              repeatRows=1)
+    t.setStyle(_table_style())
+    els.append(KeepTogether([titre_fx, t]))
+
+    # Grandeurs cles des equipements.
+    titre_eq = Paragraph(_rt("sec_equip", lang), styles["section"])
+    lignes_eq = [[_rt("eq_col_equip", lang), _rt("eq_col_carac", lang)]]
+    for n in fs["nodes"]:
+        lignes_eq.append([Paragraph(f"<b>{node_label(n, lang)}</b>", petit),
+                          Paragraph(_carac_equipement(n, lang), petit)])
+    t2 = Table(lignes_eq, colWidths=[3.6 * cm, 12.4 * cm], repeatRows=1)
+    t2.setStyle(_table_style())
+    # Titre et tableau ensemble, car un titre seul en bas de page se lit mal.
+    els.append(KeepTogether([titre_eq, t2]))
+    return els
+
+
 def _section_hypotheses(donnees, styles, lang):
     """Note d'hypotheses et limites, car un rapport honnete doit rappeler que le modele est
     phenomenologique (tendances et ordres de grandeur, non predictions certifiees) et que les
@@ -541,6 +722,8 @@ def generer_rapport(donnees=None, lang=None):
     elements.append(Spacer(1, 0.4 * cm))
 
     elements += _section_entrees(donnees, styles, lang)
+    elements.append(Spacer(1, 0.3 * cm))
+    elements += _section_flowsheet(donnees, styles, lang)
     elements.append(Spacer(1, 0.3 * cm))
     elements += _section_psd_entree(donnees, styles, lang)
     elements.append(Spacer(1, 0.3 * cm))

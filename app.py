@@ -29,6 +29,7 @@ from laws_gravity import gravity_recovery, gravity_cutpoint, gold_gravity_recove
 from laws_magnetic import magnetic_recovery, magnetic_cutpoint
 from laws_flotation import flotation_recovery, gold_flotation_recovery
 from circuit_cu_zn import run_differential_circuit
+from flowsheet_diagram import collect_flowsheet_data, series_flowsheet_data
 from geomet_curves import (performance_row, grade_recovery_simple, grade_recovery_circuit, kinetics_curve, metal_recovery)
 
 
@@ -1728,6 +1729,11 @@ if st.session_state.get("has_result"):
                                "perf_globale": perf_globale,
                                "bilan_matiere": bilan_matiere,
                                "bilan_croise": bilan_croise},
+            # Flowsheet du rapport : schema, tableau des flux, grandeurs des equipements et
+            # charge circulante, lus sur le circuit RESOLU (boucles comprises).
+            "flowsheet": collect_flowsheet_data(
+                stages, result["flowsheet"]["connections"], node_outputs, stage_feeds, feed,
+                circulating=circ),
         }
         st.session_state["donnees_rapport"] = donnees_rapport
         afficher_bloc_rapport(lang)
@@ -1784,6 +1790,9 @@ if st.session_state.get("has_result"):
                                          "p80_out": round(ground.p80_um, 1)},
                             "courbes": {"psd_out": list(ground.psd_curve),
                                         "p80_out": round(ground.p80_um, 1)}}],
+                "flowsheet": series_flowsheet_data(
+                    feed, [{"name": "S1", "unit_type": "ball_mill", "settings": dict(settings)}],
+                    {"S1": {"out": ground}}, {"S1": feed}),
             }
             st.markdown("---")
             afficher_bloc_rapport(lang)
@@ -1822,6 +1831,10 @@ if st.session_state.get("has_result"):
                                          "p80_over": round(over.p80_um, 1),
                                          "p80_under": round(under.p80_um, 1)},
                             "courbes": {"d50": d50_s, "sharpness": sharp_s}}],
+                "flowsheet": series_flowsheet_data(
+                    feed, [{"name": "S1", "unit_type": "hydrocyclone",
+                            "settings": dict(settings)}],
+                    {"S1": {"overflow": over, "underflow": under}}, {"S1": feed}),
             }
             st.markdown("---")
             afficher_bloc_rapport(lang)
@@ -1859,6 +1872,10 @@ if st.session_state.get("has_result"):
                  "masse": _rr.get("masse_tph", "-"), "recup_masse": _rr.get("recup_massique_%", "-"),
                  "teneur": _rr.get(f"teneur_{element}_{_u}", "-"), "unite": _u,
                  "recup_metal": _rr.get(f"recup_metal_{element}_%", "-")}]},
+            "flowsheet": series_flowsheet_data(
+                feed, [{"name": "S1", "unit_type": unit_type, "settings": dict(settings),
+                        "metal": element}],
+                {"S1": {"concentre": conc, "rejet": rejet}}, {"S1": feed}),
         }
 
         st.markdown("---")
@@ -1986,6 +2003,17 @@ if st.session_state.get("has_result"):
                 "nom": name, "voie": "flotation",
                 "reglages": {k: v for k, v in cfg.items() if k != "name"},
                 "resultat": {"type": "concentre_diff"}})
+        # Flowsheet differentiel : etages de flottation en serie, le rejet de chacun alimente le
+        # suivant (son rejet = l'alimentation de l'etage suivant, ou le rejet final).
+        _noms_diff = [c["name"] for c in stage_configs]
+        _fs_stages_diff = [{"name": c["name"], "unit_type": "flotation",
+                            "settings": {k: v for k, v in c.items() if k != "name"}}
+                           for c in stage_configs]
+        _sf = result.get("stage_feeds", {})
+        _fs_outs_diff = {}
+        for _i, _n in enumerate(_noms_diff):
+            _rej = _sf.get(_noms_diff[_i + 1]) if _i + 1 < len(_noms_diff) else tail
+            _fs_outs_diff[_n] = {"concentre": concentrates.get(_n), "rejet": _rej}
         bilan_croise = {"flux_labels": labels_flux, "lignes": []}
         for m in metaux_suivis:
             ligne = {"metal": m, "valeurs": [], "total": 0.0}
@@ -2024,6 +2052,8 @@ if st.session_state.get("has_result"):
             "perf_polymetal": {"lignes": [], "rejet_final_multimetal": rejet_final_multi,
                                "perf_globale": [], "bilan_matiere": bilan_matiere,
                                "bilan_croise": bilan_croise},
+            "flowsheet": series_flowsheet_data(feed, _fs_stages_diff, _fs_outs_diff,
+                                               result.get("stage_feeds", {})),
         }
         afficher_bloc_rapport(lang)
 
